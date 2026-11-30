@@ -6,6 +6,7 @@
 *Zero-config Model Context Protocol (MCP) Server & CLI for Claude Code, Cursor, Windsurf, VS Code Copilot, and CI/CD pipelines.*
 
 [![CI](https://github.com/Lukecele/citeguard-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Lukecele/citeguard-mcp/actions/workflows/ci.yml)
+[![CiteGuard Web App](https://img.shields.io/badge/Web_App-Try_CiteGuard_Web-10b981?logo=googlechrome&logoColor=white)](https://lucacelebrano.me/citeguard/)
 [![PyPI](https://img.shields.io/pypi/v/citeguard-mcp?logo=pypi&logoColor=white)](https://pypi.org/project/citeguard-mcp/)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24553130.svg)](https://doi.org/10.5281/zenodo.24553130)
 [![bio.tools](https://img.shields.io/badge/bio.tools-citeguard--mcp-0284c7.svg)](https://bio.tools/citeguard-mcp)
@@ -24,6 +25,8 @@
 ---
 
 > [!TIP]
+> 🌐 **Prefer a Browser UI (no terminal needed)?** Try **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** to drag-and-drop `.pdf`, `.docx`, `.tex`, and `.bib` manuscripts and export clean BibTeX + PDF Integrity Certificates.
+>
 > ⭐ **If CiteGuard saves you from an embarrassing hallucinated citation in a paper, grant, PR, or technical report, please consider starring this repository!**
 
 ## 🚨 Why CiteGuard?
