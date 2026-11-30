@@ -104,7 +104,8 @@ def _print_audit_report(report: dict) -> None:
             print(f"      {DIM}{auth} ({yr}) · {title}{RESET}")
         for iss in r.get("issues", []):
             print(f"      {RED}↳ {iss}{RESET}")
-    print(f"  {DIM}{'─' * 74}{RESET}\n")
+    print(f"  {DIM}{'─' * 74}{RESET}")
+    print(f"  {DIM}Web UI for PDF/DOCX/Overleaf .zip & PDF Certificates: https://lucacelebrano.me/citeguard/{RESET}\n")
 
 
 def main(argv: list[str] | None = None) -> int:

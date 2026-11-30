@@ -15,7 +15,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-USER_AGENT = "CiteGuard-MCP/0.1.4 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
+USER_AGENT = "CiteGuard-MCP/0.1.5 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
 DEFAULT_TIMEOUT = 10
 RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 _TLS = threading.local()
@@ -24,6 +24,24 @@ DOI_REGEX = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b")
 PMID_REGEX = re.compile(r"\bPMID:\s*(\d{4,9})\b", re.IGNORECASE)
 ARXIV_REGEX = re.compile(r"\barXiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?)\b", re.IGNORECASE)
 BIBTEX_ENTRY_REGEX = re.compile(r"@(\w+)\s*\{\s*([^,]+),([\s\S]*?)\n\}", re.MULTILINE)
+_BIBITEM_RE = re.compile(
+    r"\\bibitem(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}([\s\S]*?)(?=\\bibitem|\\end\{thebibliography\}|$)",
+    re.IGNORECASE,
+)
+_TEX_CITE_CMD_RE = re.compile(r"\\(?:no)?cite[tp]?\*?(?:\[[^\]]*\])*\{([^}]+)\}")
+_REF_HEADING_RE = re.compile(
+    r"^\s*(?:#+\s*|\\section\*?\{|\\chapter\*?\{)?(?:references|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_NUMBERED_REF_SPLIT_RE = re.compile(r"(?m)^(?:\[\d{1,3}\]|\d{1,3}\.)\s+")
+_PROSE_AUTHOR_YEAR_RE = re.compile(
+    r"(?:"
+    r"([A-Z][A-Za-z\u00C0-\u024F'\-]+)(?:\s+et\s+al\.|\s+(?:&|and)\s+[A-Z][A-Za-z\u00C0-\u024F'\-]+)?\s*\((\d{4})[a-z]?\)"
+    r"|"
+    r"\(\s*([A-Z][A-Za-z\u00C0-\u024F'\-]+)(?:\s+et\s+al\.|\s+(?:&|and)\s+[A-Z][A-Za-z\u00C0-\u024F'\-]+)?\s*,?\s*(\d{4})[a-z]?\s*\)"
+    r")"
+)
+_REF_ENTRY_YEAR_RE = re.compile(r"(?:^|[\s\.;,(])((?:19|20)\d{2})[a-z]?(?:[\s\.;,):]|$)")
 
 COMMON_GENES_TARGETS = [
     "EGFR", "KRAS", "TP53", "BRAF", "ALK", "ROS1", "MET", "PIK3CA",
@@ -576,68 +594,207 @@ def verify_citation(
     }
 
 
+def _clean_latex_markup(text: str) -> str:
+    """Clean common LaTeX formatting & escapes while keeping bibliographic identifiers intact."""
+    out = text.replace("\\_", "_").replace("\\&", "&").replace("~", " ")
+    out = re.sub(r"\\href\{([^}]+)\}\{([^}]*)\}", r"\2 (\1)", out)
+    out = re.sub(r"\\url\{([^}]+)\}", r"\1", out)
+    out = re.sub(r"\\doi\{([^}]+)\}", r"doi:\1", out)
+    out = re.sub(r"\\(?:emph|textit|textbf|texttt|textrm)\{([^{}]*)\}", r"\1", out)
+    return out
+
+
+def _extract_prose_context(text: str, match_start: int) -> tuple[str | None, int | None]:
+    """Inspect ~180 characters preceding an inline identifier for '(Author, Year)' cues."""
+    window = text[max(0, match_start - 180) : match_start]
+    matches = list(_PROSE_AUTHOR_YEAR_RE.finditer(window))
+    if not matches:
+        return None, None
+    last = matches[-1]
+    author = last.group(1) or last.group(3)
+    year_str = last.group(2) or last.group(4)
+    return author, int(year_str) if year_str and year_str.isdigit() else None
+
+
+def _parse_reference_block(ref_text: str, idx_label: str) -> dict[str, Any] | None:
+    cleaned = " ".join(_clean_latex_markup(ref_text).split()).strip()
+    if len(cleaned) < 20:
+        return None
+    doi_m = DOI_REGEX.search(cleaned)
+    pmid_m = PMID_REGEX.search(cleaned)
+    arxiv_m = ARXIV_REGEX.search(cleaned)
+    ident: str | None = None
+    if doi_m:
+        ident = _clean_doi(doi_m.group(1))
+    elif pmid_m:
+        ident = f"PMID:{pmid_m.group(1)}"
+    elif arxiv_m:
+        ident = f"arXiv:{arxiv_m.group(1)}"
+
+    year_m = _REF_ENTRY_YEAR_RE.search(cleaned)
+    claimed_year = int(year_m.group(1)) if year_m else None
+    first_author_m = re.match(r"^\s*([A-Z][A-Za-z\u00C0-\u024F'\-]+)(?:[\s,])", cleaned)
+    claimed_author = first_author_m.group(1) if first_author_m else None
+
+    no_tail = re.sub(r"(?:https?://\S+|doi:\s*\S+|pmid:\s*\d+|arxiv:\s*\S+).*$", "", cleaned, flags=re.IGNORECASE)
+    sentences = [s.strip(" \"'.") for s in re.split(r"\.\s+|\?\s+", no_tail) if len(s.strip()) >= 18]
+    claimed_title: str | None = None
+    if len(sentences) >= 2:
+        claimed_title = max(sentences[1:3], key=len)
+    elif not ident and sentences:
+        claimed_title = sentences[0]
+
+    if not ident and claimed_title and len(claimed_title) >= 20:
+        ident = f"{claimed_title} ({claimed_year})" if claimed_year else claimed_title
+    if not ident:
+        return None
+
+    return {
+        "source_label": f"Reference {idx_label}" if ident == claimed_title else f"Reference {idx_label} ({ident[:38]})",
+        "identifier": ident,
+        "claimed_title": claimed_title,
+        "claimed_author": claimed_author,
+        "claimed_year": claimed_year,
+    }
+
+
 def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
     extracted: list[dict[str, Any]] = []
     seen: set[str] = set()
+    bib_keys: set[str] = set()
 
-    # 1. Extract BibTeX entries if present
-    for m in BIBTEX_ENTRY_REGEX.finditer(text):
-        key = m.group(2).strip()
-        body = m.group(3)
-        doi_m = re.search(r"doi\s*=\s*[\{\"]([^\"}]+)[\"\}]", body, re.IGNORECASE)
-        title_m = re.search(r"title\s*=\s*[\{\"]([^\"}]+)[\"\}]", body, re.IGNORECASE)
-        author_m = re.search(r"author\s*=\s*[\{\"]([^\"}]+)[\"\}]", body, re.IGNORECASE)
-        year_m = re.search(r"year\s*=\s*[\{\"]?(\d{4})[\"\}]?", body, re.IGNORECASE)
-        ident = _clean_doi(doi_m.group(1)) if doi_m else (title_m.group(1).strip() if title_m else key)
-        dedup_k = ident.lower()
-        if dedup_k not in seen:
+    def _add(item: dict[str, Any]) -> None:
+        dedup_k = item["identifier"].strip().lower()
+        if dedup_k and dedup_k not in seen:
             seen.add(dedup_k)
-            extracted.append({
-                "source_label": f"BibTeX @{key}",
-                "identifier": ident,
-                "claimed_title": title_m.group(1).strip("{}") if title_m else None,
-                "claimed_author": author_m.group(1).split(" and ")[0].strip("{}") if author_m else None,
-                "claimed_year": int(year_m.group(1)) if year_m else None,
-            })
+            extracted.append(item)
 
-    # 2. Extract inline DOIs
-    for m in DOI_REGEX.finditer(text):
+    # 1. Balanced-brace BibTeX entries (handles nested braces cleanly)
+    start_re = re.compile(r"@(\w+)\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
+    pos = 0
+    while True:
+        m = start_re.search(text, pos)
+        if not m:
+            break
+        entry_type = m.group(1).lower()
+        key = m.group(2).strip()
+        if entry_type in {"comment", "preamble", "string"}:
+            pos = m.end()
+            continue
+        depth = 1
+        idx = m.end()
+        n = len(text)
+        while idx < n and depth > 0:
+            if text[idx] == "{":
+                depth += 1
+            elif text[idx] == "}":
+                depth -= 1
+            idx += 1
+        body = _clean_latex_markup(text[m.end() : idx - 1])
+        pos = idx
+        bib_keys.add(key.lower())
+
+        doi_m = re.search(r"\bdoi\s*=\s*[\{\"]([^\"}]+)[\"\}]", body, re.IGNORECASE)
+        eprint_m = re.search(r"\beprint\s*=\s*[\{\"]([^\"}]+)[\"\}]", body, re.IGNORECASE)
+        pmid_m = re.search(r"\bpmid\s*=\s*[\{\"]?(\d{4,9})[\"\}]?", body, re.IGNORECASE)
+        title_m = re.search(r"\btitle\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]+)\")", body, re.IGNORECASE)
+        author_m = re.search(r"\bauthor\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]+)\")", body, re.IGNORECASE)
+        year_m = re.search(r"\byear\s*=\s*[\{\"]?(\d{4})[\"\}]?", body, re.IGNORECASE)
+
+        raw_title = (title_m.group(1) or title_m.group(2) or "").strip() if title_m else None
+        raw_author = (author_m.group(1) or author_m.group(2) or "").strip() if author_m else None
+        cleaned_title = re.sub(r"[{}]", "", raw_title).strip() if raw_title else None
+        first_author = re.sub(r"[{}]", "", raw_author.split(" and ")[0]).split(",")[0].strip() if raw_author else None
+        ident = (
+            _clean_doi(doi_m.group(1))
+            if doi_m
+            else (f"PMID:{pmid_m.group(1)}" if pmid_m else (
+                f"arXiv:{eprint_m.group(1).strip()}"
+                if eprint_m and re.match(r"^\d{4}\.\d{4,5}(?:v\d+)?$", eprint_m.group(1).strip())
+                else (cleaned_title or key)
+            ))
+        )
+        _add({
+            "source_label": f"BibTeX @{key}",
+            "identifier": ident,
+            "claimed_title": cleaned_title,
+            "claimed_author": first_author,
+            "claimed_year": int(year_m.group(1)) if year_m else None,
+        })
+
+    # 2. LaTeX \bibitem{key} entries
+    bibitem_keys: set[str] = set()
+    for m in _BIBITEM_RE.finditer(text):
+        key = m.group(1).strip()
+        bibitem_keys.add(key.lower())
+        parsed = _parse_reference_block(m.group(2), f"\\bibitem{{{key}}}")
+        if parsed:
+            _add(parsed)
+
+    known_tex_keys = bib_keys | bibitem_keys
+    if known_tex_keys:
+        for cm in _TEX_CITE_CMD_RE.finditer(text):
+            for raw_key in cm.group(1).split(","):
+                k = raw_key.strip()
+                if k and k.lower() not in known_tex_keys:
+                    _add({
+                        "source_label": f"Orphan LaTeX \\cite{{{k}}}",
+                        "identifier": f"MISSING_BIBTEX_KEY:{k}",
+                        "claimed_title": None,
+                        "claimed_author": None,
+                        "claimed_year": None,
+                    })
+
+    scan_text = _clean_latex_markup(text)
+
+    # 3. References / Bibliography section items
+    ref_heading = _REF_HEADING_RE.search(scan_text)
+    if ref_heading:
+        ref_section = scan_text[ref_heading.end() : ref_heading.end() + 80_000]
+        chunks = _NUMBERED_REF_SPLIT_RE.split(ref_section)
+        markers = _NUMBERED_REF_SPLIT_RE.findall(ref_section)
+        if len(chunks) > 1:
+            for idx, chunk in enumerate(chunks[1:]):
+                lbl = markers[idx].strip() if idx < len(markers) else f"#{idx + 1}"
+                parsed = _parse_reference_block(chunk, lbl)
+                if parsed:
+                    _add(parsed)
+
+    # 4. Inline DOIs with prose (Author, Year) chimera cues
+    for m in DOI_REGEX.finditer(scan_text):
         doi = _clean_doi(m.group(1))
-        if doi.lower() not in seen:
-            seen.add(doi.lower())
-            extracted.append({
-                "source_label": f"DOI {doi}",
-                "identifier": doi,
-                "claimed_title": None,
-                "claimed_author": None,
-                "claimed_year": None,
-            })
+        author, year = _extract_prose_context(scan_text, m.start())
+        _add({
+            "source_label": f"DOI {doi}",
+            "identifier": doi,
+            "claimed_title": None,
+            "claimed_author": author,
+            "claimed_year": year,
+        })
 
-    # 3. Extract inline PMIDs
-    for m in PMID_REGEX.finditer(text):
+    # 5. Inline PMIDs with prose cues
+    for m in PMID_REGEX.finditer(scan_text):
         pmid = f"PMID:{m.group(1)}"
-        if pmid.lower() not in seen:
-            seen.add(pmid.lower())
-            extracted.append({
-                "source_label": pmid,
-                "identifier": pmid,
-                "claimed_title": None,
-                "claimed_author": None,
-                "claimed_year": None,
-            })
+        author, year = _extract_prose_context(scan_text, m.start())
+        _add({
+            "source_label": pmid,
+            "identifier": pmid,
+            "claimed_title": None,
+            "claimed_author": author,
+            "claimed_year": year,
+        })
 
-    # 4. Extract inline arXiv IDs
-    for m in ARXIV_REGEX.finditer(text):
+    # 6. Inline arXiv IDs with prose cues
+    for m in ARXIV_REGEX.finditer(scan_text):
         ax = f"arXiv:{m.group(1)}"
-        if ax.lower() not in seen:
-            seen.add(ax.lower())
-            extracted.append({
-                "source_label": ax,
-                "identifier": ax,
-                "claimed_title": None,
-                "claimed_author": None,
-                "claimed_year": None,
-            })
+        author, year = _extract_prose_context(scan_text, m.start())
+        _add({
+            "source_label": ax,
+            "identifier": ax,
+            "claimed_title": None,
+            "claimed_author": author,
+            "claimed_year": year,
+        })
 
     return extracted
 
@@ -645,7 +802,7 @@ def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
 def audit_text(text: str, max_workers: int = 6) -> dict[str, Any]:
     """
     Scan any Markdown, LaTeX, BibTeX, or LLM response text, extract all DOIs, PMIDs, arXiv IDs,
-    and BibTeX entries, verify each concurrently, and return an overall Citation Integrity Report.
+    BibTeX/\\bibitem entries, and prose (Author, Year) cues, verify concurrently, and return an Integrity Report.
     """
     items = _extract_citations_from_text(text)
     if not items:
@@ -662,6 +819,16 @@ def audit_text(text: str, max_workers: int = 6) -> dict[str, Any]:
         }
 
     def _check_one(item: dict[str, Any]) -> dict[str, Any]:
+        if str(item["identifier"]).startswith("MISSING_BIBTEX_KEY:"):
+            missing_key = item["identifier"].split(":", 1)[1]
+            return {
+                "verified": False,
+                "verdict": "FABRICATED_OR_UNRESOLVED",
+                "identifier_type": "latex_key",
+                "query": f"\\cite{{{missing_key}}}",
+                "source_label": item["source_label"],
+                "issues": [f"Orphan LaTeX key '\\cite{{{missing_key}}}' is missing from the bibliography."],
+            }
         res = verify_citation(
             item["identifier"],
             claimed_title=item.get("claimed_title"),

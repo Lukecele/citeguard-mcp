@@ -172,3 +172,35 @@ def test_mcp_jsonrpc_lifecycle():
         "generate_bibtex",
         "check_retraction",
     } <= tool_names
+
+
+@patch("citeguard_mcp.verifier._lookup_openalex_doi", return_value=None)
+@patch("citeguard_mcp.verifier._lookup_datacite_doi", return_value=None)
+@patch("citeguard_mcp.verifier._lookup_crossref_doi", return_value=None)
+def test_prose_chimera_latex_bibitem_and_orphan_cite(mock_cr, mock_dc, mock_oa):
+    sample = r"""
+    As claimed by Einstein et al. (2025) https://doi.org/10.1038/s41586-021-03819-2
+    and \cite{alphafold2021, missing_ref_2026}.
+
+    @article{alphafold2021,
+      author = {Jumper, John and Evans, Richard},
+      title = {Highly accurate structure with {AlphaFold}},
+      year = {2021},
+      doi = {10.1000/nested.test.2021}
+    }
+
+    \begin{thebibliography}{9}
+    \bibitem{legacy} Doe, J. \emph{Clinical Study}. Lancet 2022. doi:10.1002/1465\_1858
+    \end{thebibliography}
+    """
+    items = _extract_citations_from_text(sample)
+    by_id = {i["identifier"]: i for i in items}
+    assert by_id["10.1038/s41586-021-03819-2"]["claimed_author"] == "Einstein"
+    assert by_id["10.1038/s41586-021-03819-2"]["claimed_year"] == 2025
+    assert "AlphaFold" in (by_id["10.1000/nested.test.2021"]["claimed_title"] or "")
+    assert "10.1002/1465_1858" in by_id
+    assert "MISSING_BIBTEX_KEY:missing_ref_2026" in by_id
+
+    report = audit_text(r"\cite{missing_ref_2026}" + "\n@article{known, title={X}, doi={10.9999/fake}}")
+    assert report["fabricated_count"] == 2
+
