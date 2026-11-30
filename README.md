@@ -101,13 +101,13 @@ citeguard retraction "10.1016/S0140-6736(97)11096-0"
 
 ---
 
-## 🌐 CiteGuard Web vs CLI / MCP (`v0.1.5`)
+## 🌐 CiteGuard Web (`v1.0.0`) vs CLI / MCP (`v0.1.5`)
 
-| Feature | `citeguard-mcp` (Open-Source CLI & MCP) | [**CiteGuard Web**](https://lucacelebrano.me/citeguard/) ([Repo](https://github.com/Lukecele/citeguard-web)) |
+| Feature | `citeguard-mcp` (Open-Source CLI & MCP) | [**CiteGuard Web**](https://lucacelebrano.me/citeguard/) ([Repo](https://github.com/Lukecele/citeguard-web) · [Release v1.0.0](https://github.com/Lukecele/citeguard-web/releases/tag/v1.0.0)) |
 |---|---|---|
-| **Formats** | `.md`, `.txt`, `.bib`, `.tex` (`\bibitem` & `\cite{}`), prose `(Author, Year)` | All CLI formats **+ `.pdf` (line-wrap healing & URI links), `.docx` (tables & footnotes), Overleaf `.zip`** |
+| **Formats** | `.md`, `.txt`, `.bib`, `.tex` (`\bibitem` & `\cite{}`), prose `(Author, Year)` | All CLI formats **+ two-column `.pdf` (DOI wrap & URI links), presentation slides, `.docx` (tables & footnotes), Overleaf `.zip` / `.tex + .bib`** |
 | **Exports** | JSON / Terminal report | Interactive dashboard, **Cleaned `.bib`**, & **Vector PDF Citation Integrity Certificate** |
-| **Setup** | `uvx citeguard-mcp serve` or `pip install citeguard-mcp` | Zero install — instant browser preview (15 refs free) + Stripe Pass / Pro |
+| **Setup** | `uvx citeguard-mcp serve` or `pip install citeguard-mcp` | Zero install — instant browser check (15 refs free) + Stripe Pass (€7) / Pro (€15/mo) |
 
 ---
 
