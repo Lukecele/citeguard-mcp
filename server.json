@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://lucacelebrano.me/citeguard/",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "citeguard-mcp",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -21,7 +21,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/lukecele/citeguard-mcp:0.1.5",
+      "identifier": "ghcr.io/lukecele/citeguard-mcp:0.1.6",
       "transport": {
         "type": "stdio"
       }

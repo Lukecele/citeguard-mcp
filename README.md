@@ -25,7 +25,7 @@
 ---
 
 > [!TIP]
-> 🌐 **Prefer a Browser UI (no terminal needed)?** Try **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** to drag-and-drop `.pdf`, `.docx`, `.tex`, Overleaf `.zip`, and `.bib` manuscripts (`v0.1.5` prose `(Author, Year)` & `\bibitem` detection included) and export clean BibTeX + vector PDF Integrity Certificates. ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))
+> 🌐 **Prefer a Browser UI (no terminal needed)?** Try **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** to drag-and-drop two-column `.pdf`, presentation slides, `.docx`, `.tex`, Overleaf `.zip`, and `.bib` manuscripts and export clean BibTeX + vector PDF Integrity Certificates. ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))
 >
 > ⭐ **If CiteGuard saves you from an embarrassing hallucinated citation in a paper, grant, PR, or technical report, please consider starring this repository!**
 
@@ -68,7 +68,7 @@ claude mcp add citeguard -- uvx citeguard-mcp serve
   "mcpServers": {
     "citeguard": {
       "command": "docker",
-      "args": ["run", "-i", "--rm", "ghcr.io/lukecele/citeguard-mcp:0.1.5"]
+      "args": ["run", "-i", "--rm", "ghcr.io/lukecele/citeguard-mcp:0.1.6"]
     }
   }
 }
@@ -101,7 +101,7 @@ citeguard retraction "10.1016/S0140-6736(97)11096-0"
 
 ---
 
-## 🌐 CiteGuard Web (`v1.0.0`) vs CLI / MCP (`v0.1.5`)
+## 🌐 CiteGuard Web (`v1.0.0`) vs CLI / MCP (`v0.1.6`)
 
 | Feature | `citeguard-mcp` (Open-Source CLI & MCP) | [**CiteGuard Web**](https://lucacelebrano.me/citeguard/) ([Repo](https://github.com/Lukecele/citeguard-web) · [Release v1.0.0](https://github.com/Lukecele/citeguard-web/releases/tag/v1.0.0)) |
 |---|---|---|

@@ -15,7 +15,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-USER_AGENT = "CiteGuard-MCP/0.1.5 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
+USER_AGENT = "CiteGuard-MCP/0.1.6 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
 DEFAULT_TIMEOUT = 10
 RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 _TLS = threading.local()
@@ -23,6 +23,7 @@ _TLS = threading.local()
 DOI_REGEX = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b")
 PMID_REGEX = re.compile(r"\bPMID:\s*(\d{4,9})\b", re.IGNORECASE)
 ARXIV_REGEX = re.compile(r"\barXiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?)\b", re.IGNORECASE)
+_CORR_ARXIV_RE = re.compile(r"\bCoRR\s*,?\s*abs/(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+/\d{7})\b", re.IGNORECASE)
 BIBTEX_ENTRY_REGEX = re.compile(r"@(\w+)\s*\{\s*([^,]+),([\s\S]*?)\n\}", re.MULTILINE)
 _BIBITEM_RE = re.compile(
     r"\\bibitem(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}([\s\S]*?)(?=\\bibitem|\\end\{thebibliography\}|$)",
@@ -30,7 +31,7 @@ _BIBITEM_RE = re.compile(
 )
 _TEX_CITE_CMD_RE = re.compile(r"\\(?:no)?cite[tp]?\*?(?:\[[^\]]*\])*\{([^}]+)\}")
 _REF_HEADING_RE = re.compile(
-    r"^\s*(?:#+\s*|\\section\*?\{|\\chapter\*?\{)?(?:references|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
+    r"^\s*(?:#+\s*|\\section\*?\{|\\chapter\*?\{)?(?:\d+\.?\s+)?(?:references(?:\s+and\s+notes)?|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _NUMBERED_REF_SPLIT_RE = re.compile(r"(?m)^(?:\[\d{1,3}\]|\d{1,3}\.)\s+")
@@ -270,9 +271,12 @@ def _lookup_crossref_doi(doi: str) -> dict[str, Any] | None:
     year = None
     for date_field in ("published-print", "published-online", "issued", "created"):
         parts = msg.get(date_field, {}).get("date-parts", [[]])
-        if parts and parts[0]:
-            year = int(parts[0][0])
-            break
+        if parts and parts[0] and parts[0][0] is not None:
+            try:
+                year = int(parts[0][0])
+                break
+            except (TypeError, ValueError):
+                continue
     containers = msg.get("container-title") or []
     journal = html.unescape(containers[0]).strip() if containers else msg.get("publisher", "")
     is_retracted = False
@@ -551,9 +555,14 @@ def verify_citation(
             )
 
     if claimed_author:
-        c_auth = _normalize_text(claimed_author)
-        actual_authors_norm = " ".join(_normalize_text(a) for a in record.get("authors", []))
-        author_match = any(tok in actual_authors_norm for tok in c_auth.split() if len(tok) > 2)
+        c_tokens = [t for t in _normalize_text(claimed_author).split() if len(t) >= 2]
+        actual_tokens = {
+            t
+            for a in record.get("authors", [])
+            for t in _normalize_text(a).split()
+            if len(t) >= 2
+        }
+        author_match = bool(c_tokens and any(tok in actual_tokens for tok in c_tokens))
         checks["author_match"] = author_match
         if not author_match and record.get("authors"):
             issues.append(
@@ -597,10 +606,12 @@ def verify_citation(
 def _clean_latex_markup(text: str) -> str:
     """Clean common LaTeX formatting & escapes while keeping bibliographic identifiers intact."""
     out = text.replace("\\_", "_").replace("\\&", "&").replace("~", " ")
+    out = re.sub(r"\\newblock\b", " ", out)
     out = re.sub(r"\\href\{([^}]+)\}\{([^}]*)\}", r"\2 (\1)", out)
     out = re.sub(r"\\url\{([^}]+)\}", r"\1", out)
     out = re.sub(r"\\doi\{([^}]+)\}", r"doi:\1", out)
     out = re.sub(r"\\(?:emph|textit|textbf|texttt|textrm)\{([^{}]*)\}", r"\1", out)
+    out = re.sub(r"\{\\(?:em|it|bf|rm|sc)\s+([^{}]*)\}", r"\1", out)
     return out
 
 
@@ -622,7 +633,7 @@ def _parse_reference_block(ref_text: str, idx_label: str) -> dict[str, Any] | No
         return None
     doi_m = DOI_REGEX.search(cleaned)
     pmid_m = PMID_REGEX.search(cleaned)
-    arxiv_m = ARXIV_REGEX.search(cleaned)
+    arxiv_m = ARXIV_REGEX.search(cleaned) or _CORR_ARXIV_RE.search(cleaned)
     ident: str | None = None
     if doi_m:
         ident = _clean_doi(doi_m.group(1))
@@ -784,8 +795,18 @@ def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
             "claimed_year": year,
         })
 
-    # 6. Inline arXiv IDs with prose cues
+    # 6. Inline arXiv IDs & CoRR abs/YYYY.NNNNN with prose cues
     for m in ARXIV_REGEX.finditer(scan_text):
+        ax = f"arXiv:{m.group(1)}"
+        author, year = _extract_prose_context(scan_text, m.start())
+        _add({
+            "source_label": ax,
+            "identifier": ax,
+            "claimed_title": None,
+            "claimed_author": author,
+            "claimed_year": year,
+        })
+    for m in _CORR_ARXIV_RE.finditer(scan_text):
         ax = f"arXiv:{m.group(1)}"
         author, year = _extract_prose_context(scan_text, m.start())
         _add({

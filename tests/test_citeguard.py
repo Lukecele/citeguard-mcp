@@ -204,3 +204,49 @@ def test_prose_chimera_latex_bibitem_and_orphan_cite(mock_cr, mock_dc, mock_oa):
     report = audit_text(r"\cite{missing_ref_2026}" + "\n@article{known, title={X}, doi={10.9999/fake}}")
     assert report["fabricated_count"] == 2
 
+
+def test_v016_two_letter_surname_none_date_parts_and_corr_arxiv():
+    from citeguard_mcp.verifier import verify_citation
+
+    mock_crossref_msg = {
+        "message": {
+            "DOI": "10.1056/NEJMoa2027071",
+            "title": ["Osimertinib in Resected EGFR-Mutated Non-Small-Cell Lung Cancer"],
+            "author": [{"family": "Wu", "given": "Yi-Long"}],
+            "published-print": {"date-parts": [[None]]},
+            "published-online": {"date-parts": [[2020]]},
+            "container-title": ["New England Journal of Medicine"],
+            "is-referenced-by-count": 1700,
+        }
+    }
+    with patch("citeguard_mcp.verifier._http_get_json", return_value=mock_crossref_msg):
+        res = verify_citation("10.1056/NEJMoa2027071", claimed_author="Wu", claimed_year=2020)
+    assert res["verdict"] == "VERIFIED"
+    assert res["checks"]["author_match"] is True
+    assert res["record"]["year"] == 2020
+
+    # Ensure 2-letter 'Li' does not falsely match 'Liu'
+    with patch("citeguard_mcp.verifier._http_get_json", return_value={
+        "message": {
+            "DOI": "10.1000/liu.2021",
+            "title": ["Sample"],
+            "author": [{"family": "Liu", "given": "Wei"}],
+            "issued": {"date-parts": [[2021]]},
+        }
+    }):
+        res_mismatch = verify_citation("10.1000/liu.2021", claimed_author="Li", claimed_year=2021)
+    assert res_mismatch["verdict"] == "CHIMERA_MISMATCH"
+    assert res_mismatch["checks"]["author_match"] is False
+
+    # CoRR abs/ and \newblock extraction
+    tex = r"""
+    \begin{thebibliography}{1}
+    \bibitem{bahdanau2014}
+    Dzmitry Bahdanau, Kyunghyun Cho, and Yoshua Bengio.
+    \newblock Neural machine translation.
+    \newblock {\em CoRR}, abs/1409.0473, 2014.
+    \end{thebibliography}
+    """
+    items = _extract_citations_from_text(tex)
+    assert any(it["identifier"] == "arXiv:1409.0473" for it in items)
+
