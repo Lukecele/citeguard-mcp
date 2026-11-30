@@ -25,7 +25,7 @@
 ---
 
 > [!TIP]
-> 🌐 **Prefer a Browser UI (no terminal needed)?** Try **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** to drag-and-drop `.pdf`, `.docx`, `.tex`, and `.bib` manuscripts and export clean BibTeX + PDF Integrity Certificates.
+> 🌐 **Prefer a Browser UI (no terminal needed)?** Try **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** to drag-and-drop `.pdf`, `.docx`, `.tex`, Overleaf `.zip`, and `.bib` manuscripts (`v0.1.5` prose `(Author, Year)` & `\bibitem` detection included) and export clean BibTeX + vector PDF Integrity Certificates. ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))
 >
 > ⭐ **If CiteGuard saves you from an embarrassing hallucinated citation in a paper, grant, PR, or technical report, please consider starring this repository!**
 
@@ -98,6 +98,16 @@ citeguard bibtex 10.1038/s41586-021-03819-2 PMID:34265844 arXiv:1706.03762
 # 5. Check if a DOI has been retracted
 citeguard retraction "10.1016/S0140-6736(97)11096-0"
 ```
+
+---
+
+## 🌐 CiteGuard Web vs CLI / MCP (`v0.1.5`)
+
+| Feature | `citeguard-mcp` (Open-Source CLI & MCP) | [**CiteGuard Web**](https://lucacelebrano.me/citeguard/) ([Repo](https://github.com/Lukecele/citeguard-web)) |
+|---|---|---|
+| **Formats** | `.md`, `.txt`, `.bib`, `.tex` (`\bibitem` & `\cite{}`), prose `(Author, Year)` | All CLI formats **+ `.pdf` (line-wrap healing & URI links), `.docx` (tables & footnotes), Overleaf `.zip`** |
+| **Exports** | JSON / Terminal report | Interactive dashboard, **Cleaned `.bib`**, & **Vector PDF Citation Integrity Certificate** |
+| **Setup** | `uvx citeguard-mcp serve` or `pip install citeguard-mcp` | Zero install — instant browser preview (15 refs free) + Stripe Pass / Pro |
 
 ---
 
