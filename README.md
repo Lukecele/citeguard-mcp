@@ -68,7 +68,7 @@ claude mcp add citeguard -- uvx citeguard-mcp serve
   "mcpServers": {
     "citeguard": {
       "command": "docker",
-      "args": ["run", "-i", "--rm", "ghcr.io/lukecele/citeguard-mcp:0.1.7"]
+      "args": ["run", "-i", "--rm", "ghcr.io/lukecele/citeguard-mcp:0.1.8"]
     }
   }
 }
@@ -101,7 +101,7 @@ citeguard retraction "10.1016/S0140-6736(97)11096-0"
 
 ---
 
-## 🌐 CiteGuard Web (`v1.0.0`) vs CLI / MCP (`v0.1.7`)
+## 🌐 CiteGuard Web (`v1.0.0`) vs CLI / MCP (`v0.1.8`)
 
 | Feature | `citeguard-mcp` (Open-Source CLI & MCP) | [**CiteGuard Web**](https://lucacelebrano.me/citeguard/) ([Repo](https://github.com/Lukecele/citeguard-web) · [Release v1.0.0](https://github.com/Lukecele/citeguard-web/releases/tag/v1.0.0)) |
 |---|---|---|

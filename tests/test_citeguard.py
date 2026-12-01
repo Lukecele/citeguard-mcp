@@ -361,3 +361,114 @@ def test_v017_vancouver_and_plain_apa_without_heading_catch_chimera():
     assert "PMID:32345678" in ids
     assert "arXiv:1706.03762" in ids
 
+
+def test_v018_bugfix_regressions_author_bibtex_arxiv_dedup_and_search():
+    from citeguard_mcp.verifier import _format_bibtex, generate_bibtex, search_verified_literature
+
+    # 1. Chimera First-Last author ('John Smith') must NOT falsely match 'Jumper, John' via given name
+    with patch("citeguard_mcp.verifier._http_get_json", return_value=None), patch(
+        "citeguard_mcp.verifier._lookup_crossref_doi", return_value=MOCK_ALPHAFOLD_RECORD
+    ):
+        bib_fake = """
+        @article{fake_john,
+          author = {John Smith and Alice Doe},
+          title = {Highly accurate protein structure prediction with AlphaFold},
+          year = {2021},
+          doi = {10.1038/s41586-021-03819-2}
+        }
+        """
+        rep = audit_text(bib_fake)
+        assert rep["chimera_count"] == 1
+        assert rep["verified_count"] == 0
+        assert rep["results"][0]["checks"]["author_match"] is False
+
+    # 2. Nested 2+ level braces in BibTeX title + arXiv URL fallback must extract cleanly
+    nested_bib = r"""
+    @article{vaswani_nested,
+      author = {Ashish Vaswani and Noam Shazeer},
+      title = {Study of \emph{Deep {Learning} Models}},
+      year = {2017},
+      url = {https://arxiv.org/abs/1706.03762}
+    }
+    """
+    n_items = _extract_citations_from_text(nested_bib)
+    assert len(n_items) == 1
+    assert n_items[0]["identifier"] == "arXiv:1706.03762"
+    assert n_items[0]["claimed_author"] == "Vaswani"
+    assert n_items[0]["claimed_title"] == "Study of Deep Learning Models"
+
+    # 3. Legacy subject-class arXiv ID routes cleanly to _lookup_arxiv_id
+    legacy_arxiv = {
+        "registry": "arXiv",
+        "arxiv_id": "hep-th/9901001",
+        "doi": None,
+        "title": "Legacy High Energy Physics Paper",
+        "authors": ["Doe, Jane"],
+        "year": 1999,
+        "journal": "arXiv:hep-th/9901001",
+        "url": "https://arxiv.org/abs/hep-th/9901001",
+        "is_retracted": False,
+        "retraction_notices": [],
+    }
+    with patch("citeguard_mcp.verifier._lookup_arxiv_id", return_value=legacy_arxiv) as mock_ax:
+        ax_res = verify_citation("arXiv:hep-th/9901001")
+    assert ax_res["verdict"] == "VERIFIED"
+    assert ax_res["identifier_type"] == "arxiv"
+    mock_ax.assert_called_once_with("hep-th/9901001")
+
+    # 4. Dual DOI+PMID in same ref (References and inline '/') are not double counted; bullets isolate cues
+    dual_text = (
+        "Intro (Vaswani et al., 2017; arXiv:1706.03762).\n\n"
+        "- Einstein et al. (2025) https://doi.org/10.1038/s41586-021-03819-2\n"
+        "- Fabricated ref: DOI: 10.9999/hallucinated.2026\n"
+        "- Retracted: PMID: 9500322 / DOI: 10.1016/S0140-6736(97)11096-0\n\n"
+        "References\n"
+        "1. Pellegrini L, Bonfio C. Brain organoids. Nature Neuroscience. 2020. doi:10.1234/ref.one PMID: 12345678\n"
+    )
+    d_items = _extract_citations_from_text(dual_text)
+    d_ids = [i["identifier"] for i in d_items]
+    assert "PMID:9500322" not in d_ids
+    assert "PMID:12345678" not in d_ids
+    assert len(d_items) == 5
+    by_id = {i["identifier"]: i for i in d_items}
+    assert by_id["arXiv:1706.03762"]["claimed_author"] == "Vaswani"
+    assert by_id["arXiv:1706.03762"]["claimed_year"] == 2017
+    assert by_id["10.9999/hallucinated.2026"]["claimed_author"] is None
+
+    # 5. IEEE initial-first + et al., quoted title AND 3-line unheaded APA
+    ieee_and_apa = (
+        '1. A. Vaswani et al., "Attention Is All You Need," Advances in Neural Information Processing Systems, 2017, arXiv:1706.03762.\n\n'
+        "Pellegrini, L., Bonfio, C., & Chadwick, J. (2020). Brain organoids and choroid plexus\n"
+        "development in human stem cell models.\n"
+        "Nature Neuroscience, 23(5), 612-620. https://doi.org/10.1038/nature14539"
+    )
+    ia_items = {i["identifier"]: i for i in _extract_citations_from_text(ieee_and_apa)}
+    assert ia_items["arXiv:1706.03762"]["claimed_author"] == "Vaswani"
+    assert ia_items["arXiv:1706.03762"]["claimed_title"] == "Attention Is All You Need"
+    assert ia_items["10.1038/nature14539"]["claimed_author"] == "Pellegrini"
+    assert "choroid plexus development" in (ia_items["10.1038/nature14539"]["claimed_title"] or "")
+
+    # 6. Blank author never crashes _format_bibtex, generate_bibtex deduplicates cite keys, Europe PMC checks Retracted case-insensitively
+    assert "@article{unknown2020test," in _format_bibtex({"authors": ["   "], "title": "Test", "year": 2020})
+    with patch("citeguard_mcp.verifier.verify_citation", side_effect=[
+        {"bibtex": "@article{smith2021clinical,\n  title={Part 1}\n}"},
+        {"bibtex": "@article{smith2021clinical,\n  title={Part 2}\n}"},
+    ]):
+        bib_res = generate_bibtex(["10.1/a", "10.1/b"])
+    assert bib_res["bibtex"].count("@article{smith2021clinical,") == 1
+    assert "@article{smith2021clinicalb," in bib_res["bibtex"]
+
+    with patch("citeguard_mcp.verifier._http_get_json", return_value={
+        "resultList": {
+            "result": [{
+                "title": "Some Retracted Trial",
+                "authorString": "Doe J",
+                "pubYear": "2020",
+                "doi": "10.1000/ret",
+                "pubTypeList": {"pubType": ["Journal Article", "Retracted Publication"]},
+            }]
+        }
+    }):
+        ep = search_verified_literature("trial", limit=1, source="europepmc")
+    assert ep["results"][0]["is_retracted"] is True
+
