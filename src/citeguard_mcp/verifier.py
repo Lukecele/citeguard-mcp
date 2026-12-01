@@ -15,7 +15,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-USER_AGENT = "CiteGuard-MCP/0.1.8 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
+USER_AGENT = "CiteGuard-MCP/0.1.9 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
 DEFAULT_TIMEOUT = 10
 RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 TITLE_SIMILARITY_THRESHOLD = 0.55
@@ -39,8 +39,12 @@ _BIBITEM_RE = re.compile(
 )
 _TEX_CITE_CMD_RE = re.compile(r"\\(?:no)?cite[tp]?\*?(?:\[[^\]]*\])*\{([^}]+)\}")
 _REF_HEADING_RE = re.compile(
-    r"^\s*(?:#+\s*|\\section\*?\{|\\chapter\*?\{)?(?:\d+\.?\s+)?(?:references(?:\s+and\s+notes)?|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
+    r"^\s*(?:#+\s*|\\(?:sub)*section\*?\{|\\chapter\*?\{)?(?:\d+\.?\s+)?(?:(?:supplementary|additional)\s+)?(?:references(?:\s+and\s+notes)?|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
     re.IGNORECASE | re.MULTILINE,
+)
+_NEXT_SECTION_HEADING_RE = re.compile(
+    r"^\s*(?:#{1,3}\s+\S[^\n]*|\\(?:chapter|section)\*?\{[^}]+\})\s*$",
+    re.MULTILINE,
 )
 _NUMBERED_REF_SPLIT_RE = re.compile(r"(?m)^(?:\[\d{1,3}\]|\d{1,3}\.)\s+")
 _SURNAME_RE = r"[A-Z][A-Za-z\u00C0-\u024F'\-]+"
@@ -476,16 +480,28 @@ def _lookup_arxiv_id(arxiv_id: str) -> dict[str, Any] | None:
 def check_retraction(doi: str) -> dict[str, Any]:
     """Check if a DOI has been retracted or issued an editorial expression of concern via Crossref & OpenAlex."""
     clean = _clean_doi(doi)
+    _reset_net_errors()
     cr = _lookup_crossref_doi(clean)
     oa = _http_get_json(f"https://api.openalex.org/works/https://doi.org/{urllib.parse.quote(clean, safe='')}")
     oa_retracted = bool(oa and oa.get("is_retracted"))
     cr_retracted = bool(cr and cr.get("is_retracted"))
     is_retracted = oa_retracted or cr_retracted
     if not cr and not oa:
+        net_errors = _get_net_errors()
+        if net_errors:
+            return {
+                "doi": clean,
+                "exists": False,
+                "is_retracted": False,
+                "network_error": True,
+                "status": "REGISTRY_UNAVAILABLE",
+                "message": f"Transient network or rate-limit error while checking DOI {clean}: {net_errors[0]}",
+            }
         return {
             "doi": clean,
             "exists": False,
             "is_retracted": False,
+            "network_error": False,
             "status": "NOT_FOUND",
             "message": f"DOI {clean} was not found in Crossref or OpenAlex.",
         }
@@ -498,6 +514,7 @@ def check_retraction(doi: str) -> dict[str, Any]:
         "exists": True,
         "title": title,
         "is_retracted": is_retracted,
+        "network_error": False,
         "status": "RETRACTED" if is_retracted else "ACTIVE",
         "notices": notices,
         "message": (
@@ -509,6 +526,31 @@ def check_retraction(doi: str) -> dict[str, Any]:
 
 
 _SURNAME_PARTICLES = {"van", "von", "der", "den", "de", "di", "da", "del", "della", "la", "le", "el", "al"}
+
+
+def _strip_author_suffixes(words: list[str]) -> list[str]:
+    out = list(words)
+    while len(out) >= 2 and (out[-1].lower() in {"jr", "sr"} or out[-1] in {"II", "III", "IV"}):
+        out.pop()
+    return out
+
+
+def _pop_trailing_vancouver_initials(words: list[str]) -> tuple[list[str], bool]:
+    """Strip trailing Vancouver initials ('Smith J', 'Wu YL', 'van der Waals JD') without touching 2-letter surnames ('Kaiming He')."""
+    out = list(words)
+    popped = False
+    while len(out) >= 2:
+        last = out[-1]
+        if len(last) == 1 and last.isalpha():
+            out.pop()
+            popped = True
+            continue
+        if last.isupper() and len(last) <= 3 and any(any(ch.islower() for ch in w) and len(w) >= 2 for w in out[:-1]):
+            out.pop()
+            popped = True
+            continue
+        break
+    return out, popped
 
 
 def _surname_tokens_from_phrase(phrase: str) -> set[str]:
@@ -525,15 +567,14 @@ def _extract_record_author_surnames(authors: list[str]) -> set[str]:
         if not a:
             continue
         if "," in a:
-            family_part = a.split(",", 1)[0]
+            before_words = _strip_author_suffixes(re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", a.split(",", 1)[0]))
+            family_part = " ".join(before_words)
         else:
-            words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", a)
+            words = _strip_author_suffixes(re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", a))
             if not words:
                 continue
-            if len(words) >= 2 and words[-1].isupper() and len(words[-1]) <= 3 and len(words[-2]) >= 2:
-                family_part = " ".join(words[:-1])
-            else:
-                family_part = words[-1]
+            trimmed, popped_initials = _pop_trailing_vancouver_initials(words)
+            family_part = " ".join(trimmed) if popped_initials else trimmed[-1]
         surnames.update(_surname_tokens_from_phrase(family_part))
     return surnames
 
@@ -544,7 +585,8 @@ def author_matches_record(claimed_author: str | None, authors: list[str]) -> boo
         return True
     cleaned = re.sub(r"[{}]", "", str(claimed_author)).strip()
     if "," in cleaned:
-        claimed_family = cleaned.split(",", 1)[0]
+        before_words = _strip_author_suffixes(re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", cleaned.split(",", 1)[0]))
+        claimed_family = " ".join(before_words) or cleaned.split(",", 1)[0]
     else:
         extracted = _extract_first_author_surname(cleaned)
         claimed_family = extracted or cleaned
@@ -555,6 +597,39 @@ def author_matches_record(claimed_author: str | None, authors: list[str]) -> boo
     return bool(actual_surnames and any(tok in actual_surnames for tok in c_tokens))
 
 
+def _search_openalex_best_match(title_query: str) -> dict[str, Any] | None:
+    """Search OpenAlex for free-text titles/preprints lacking Crossref DOIs and validate title similarity."""
+    q = urllib.parse.quote(title_query[:260])
+    data = _http_get_json(f"https://api.openalex.org/works?search={q}&per-page=3")
+    for w in (data or {}).get("results") or []:
+        cand_title = (w.get("title") or "").strip()
+        if not cand_title or _title_similarity(title_query, cand_title) < TITLE_SIMILARITY_THRESHOLD:
+            continue
+        raw_doi = (w.get("doi") or "").replace("https://doi.org/", "").strip() or None
+        oa_id = w.get("id") or ""
+        authors = [
+            a.get("author", {}).get("display_name")
+            for a in w.get("authorships", [])
+            if a.get("author", {}).get("display_name")
+        ]
+        loc = w.get("primary_location") or {}
+        src = loc.get("source") or {}
+        is_retracted = bool(w.get("is_retracted"))
+        return {
+            "registry": "OpenAlex",
+            "doi": raw_doi,
+            "title": cand_title,
+            "authors": authors,
+            "year": w.get("publication_year"),
+            "journal": src.get("display_name") or "OpenAlex",
+            "url": f"https://doi.org/{raw_doi}" if raw_doi else (loc.get("landing_page_url") or oa_id),
+            "citation_count": w.get("cited_by_count", 0),
+            "is_retracted": is_retracted,
+            "retraction_notices": ["OpenAlex is_retracted=True"] if is_retracted else [],
+        }
+    return None
+
+
 def verify_citation(
     identifier_or_query: str,
     claimed_title: str | None = None,
@@ -562,17 +637,40 @@ def verify_citation(
     claimed_year: int | str | None = None,
 ) -> dict[str, Any]:
     """
-    Verify a scientific citation (DOI, PMID, arXiv ID, or title query) against official registries
+    Verify a scientific citation (DOI, PMID, arXiv ID, or title/reference query) against official registries
     and detect fabricated identifiers, chimera metadata hallucinations, and retracted papers.
     """
     raw = identifier_or_query.strip()
+    if raw.startswith("MISSING_BIBTEX_KEY:"):
+        missing_key = raw.split(":", 1)[1].strip()
+        return {
+            "verified": False,
+            "verdict": "FABRICATED_OR_UNRESOLVED",
+            "network_error": False,
+            "identifier_type": "bibtex_key",
+            "query": raw,
+            "issues": [
+                f"LaTeX citation key '{missing_key}' is referenced via \\cite{{...}} but missing from the bibliography."
+            ],
+            "recommendation": "Add the missing BibTeX / \\bibitem entry or remove the orphan \\cite{} key.",
+        }
+
     _reset_net_errors()
     record: dict[str, Any] | None = None
     id_type = "query"
 
     doi_m = DOI_REGEX.search(raw)
     pmid_m = PMID_REGEX.search(raw)
-    arxiv_m = ARXIV_REGEX.search(raw)
+    arxiv_m = ARXIV_REGEX.search(raw) or _CORR_ARXIV_RE.search(raw)
+
+    # Auto-extract inline metadata if caller passed a full formatted citation string alongside an ID
+    if claimed_title is None and claimed_author is None and claimed_year is None:
+        id_match = doi_m or pmid_m or arxiv_m
+        if id_match and len(raw) > (id_match.end() - id_match.start()) + 14:
+            auto_t, auto_a, auto_y = _extract_inline_reference_metadata(raw, id_match.start(), id_match.end())
+            claimed_title = auto_t
+            claimed_author = auto_a
+            claimed_year = auto_y
 
     if doi_m:
         id_type = "doi"
@@ -590,14 +688,30 @@ def verify_citation(
         id_type = "arxiv"
         record = _lookup_arxiv_id(arxiv_m.group(1) if arxiv_m else raw)
     else:
-        # Free-text title/citation lookup via Crossref
-        q = urllib.parse.quote(raw)
-        data = _http_get_json(f"https://api.crossref.org/works?query.bibliographic={q}&rows=1")
-        items = (data or {}).get("message", {}).get("items", [])
-        if items and items[0].get("DOI"):
-            candidate = _lookup_crossref_doi(items[0]["DOI"])
-            if candidate and _title_similarity(claimed_title or raw, candidate.get("title", "")) >= 0.55:
-                record = candidate
+        # Parse formatted reference string if caller pasted a full APA/Vancouver entry without an ID
+        if claimed_title is None:
+            parsed_ref = parse_reference_line(raw, "query", strict_author_header=True)
+            if parsed_ref and parsed_ref.get("claimed_title"):
+                claimed_title = parsed_ref["claimed_title"]
+                if claimed_author is None:
+                    claimed_author = parsed_ref.get("claimed_author")
+                if claimed_year is None:
+                    claimed_year = parsed_ref.get("claimed_year")
+
+        search_title = claimed_title or raw
+        q = urllib.parse.quote(raw[:300])
+        data = _http_get_json(f"https://api.crossref.org/works?query.bibliographic={q}&rows=3")
+        for item in (data or {}).get("message", {}).get("items", []):
+            cand_doi = item.get("DOI")
+            cand_titles = item.get("title") or []
+            cand_title = cand_titles[0] if cand_titles else ""
+            if cand_doi and _title_similarity(search_title, cand_title) >= TITLE_SIMILARITY_THRESHOLD:
+                candidate = _lookup_crossref_doi(cand_doi)
+                if candidate and _title_similarity(search_title, candidate.get("title", "")) >= TITLE_SIMILARITY_THRESHOLD:
+                    record = candidate
+                    break
+        if not record:
+            record = _search_openalex_best_match(search_title)
 
     if not record:
         net_errors = _get_net_errors()
@@ -779,31 +893,36 @@ def _extract_first_author_surname(author_text: str) -> str | None:
     cleaned = re.sub(r"\s+", " ", (author_text or "").strip(" ,.;:"))
     if not cleaned:
         return None
-    clause_m = re.match(r"^([A-Z][A-Za-z\u00C0-\u024F'\-]{1,}(?:\s+[A-Z]{1,3})?)\.\s+", cleaned)
-    if clause_m:
+    clause_m = re.match(r"^([A-Z][A-Za-z\u00C0-\u024F'\-]{1,}(?:\s+[A-Z]{1,3})?)\.\s+(.+)$", cleaned)
+    if (
+        clause_m
+        and clause_m.group(1).lower() not in {"st", "dr", "mr", "ms", "prof"}
+        and len(clause_m.group(2).split()) >= 3
+        and not re.search(r"[,;&]|\band\b|\bet\s+al\b", clause_m.group(2), re.IGNORECASE)
+    ):
         head = clause_m.group(1)
     else:
         head = re.split(r"\s+(?:and|&)\s+|;|\s+et\s+al\.?", cleaned, maxsplit=1)[0].strip()
     if "," in head:
         before_comma, after_comma = [p.strip() for p in head.split(",", 1)]
-        before_words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", before_comma)
+        before_words = _strip_author_suffixes(re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", before_comma))
         after_words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", after_comma)
         if not before_words:
             return after_words[0] if after_words else None
         # Vancouver multi-author: 'Quadrato G, Brown J' or 'Lancaster MA, Renner M' -> strip trailing uppercase initials
-        if len(before_words) >= 2 and before_words[-1].isupper() and len(before_words[-1]) <= 3 and len(before_words[-2]) >= 2:
-            return before_words[-2]
+        trimmed_before, popped = _pop_trailing_vancouver_initials(before_words)
+        if popped:
+            return trimmed_before[-1]
         if len(before_words) == 1 or (after_words and (len(after_words[0]) <= 2 or after_words[0].isupper())):
             return before_words[-1]
         if len(before_words) >= 2 and any(tok.lower() in {"van", "von", "de", "di", "la"} for tok in before_words[:-1]):
             return before_words[-1]
         return before_words[-1]
-    words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", head)
+    words = _strip_author_suffixes(re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", head))
     if not words:
         return None
-    if len(words) >= 2 and (len(words[-1]) <= 2 or words[-1].isupper()) and len(words[0]) >= 2 and words[0][0].isupper():
-        return words[0]
-    return words[-1]
+    trimmed, _ = _pop_trailing_vancouver_initials(words)
+    return trimmed[-1]
 
 
 def _extract_reference_year(cleaned: str, tail_text: str = "") -> int | None:
@@ -998,7 +1117,7 @@ def _coalesce_unnumbered_reference_lines(ref_section: str) -> list[str]:
 
 
 _OPEN_PAREN_PROSE_RE = re.compile(
-    rf"\(\s*({_SURNAME_RE})(?:\s+et\s+al\.?|\s*(?:&|and)\s*{_SURNAME_RE})?(?:\s*,\s*[A-Za-z0-9\s.&'\-]{{0,40}}?)?\s*((?:19|20)\d{{2}})[a-z]?\s*[;,]\s*(?:(?:doi|pmid|arxiv)\s*[:#]?\s*)?$",
+    rf"\(\s*({_SURNAME_RE})(?:\s+et\s+al\.?|\s*(?:&|and)\s*{_SURNAME_RE})?(?:\s*,\s*[A-Za-z0-9\s.&'\-]{{0,40}}?)?\s*((?:19|20)\d{{2}})[a-z]?\s*[;,]\s*(?:https?://(?:dx\.)?doi\.org/\s*|(?:doi|pmid|arxiv)\s*[:#]?\s*)?$",
     re.IGNORECASE,
 )
 
@@ -1226,6 +1345,34 @@ def _extract_bibtex_field(body: str, field_name: str) -> str | None:
     return bare_m.group(1).strip() if bare_m else None
 
 
+def strip_latex_comments(text: str) -> str:
+    """Strip unescaped LaTeX '%' comments while preserving '\\%' and percent-encoded URLs/DOIs."""
+    out_lines: list[str] = []
+    for line in text.split("\n"):
+        if "%" not in line:
+            out_lines.append(line)
+            continue
+        cut_idx: int | None = None
+        for i, ch in enumerate(line):
+            if ch != "%":
+                continue
+            bs = 0
+            j = i - 1
+            while j >= 0 and line[j] == "\\":
+                bs += 1
+                j -= 1
+            if bs % 2 == 1:
+                continue
+            tok_start = max(line.rfind(" ", 0, i), line.rfind("\t", 0, i)) + 1
+            tok_prefix = line[tok_start:i].lower()
+            if any(marker in tok_prefix for marker in ("http://", "https://", "doi.org/", "10.")):
+                continue
+            cut_idx = i
+            break
+        out_lines.append(line[:cut_idx] if cut_idx is not None else line)
+    return "\n".join(out_lines)
+
+
 def extract_bibtex_entries(
     text: str,
     *,
@@ -1233,6 +1380,7 @@ def extract_bibtex_entries(
     fallback_to_key: bool = True,
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Shared balanced-brace BibTeX extractor handling nested LaTeX, url fallbacks, and First-Last surnames."""
+    text = re.sub(r"(?m)^\s*%[^\n]*", "", text)
     entries: list[dict[str, Any]] = []
     bib_keys: set[str] = set()
     start_re = re.compile(r"@(\w+)\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
@@ -1342,6 +1490,14 @@ def is_same_line_dual_id_alias(text: str, start: int, end: int, prior_id_spans: 
 
 
 def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
+    is_latex = bool(
+        re.search(
+            r"\\(?:documentclass|begin\{(?:document|thebibliography)\}|(?:sub)*section\*?\{|(?:no)?cite[tp]?\*?(?:\[[^\]]*\])*\{|bibitem\b)",
+            text,
+        )
+    )
+    work_text = strip_latex_comments(text) if is_latex else text
+
     extracted: list[dict[str, Any]] = []
     seen: set[str] = set()
 
@@ -1354,13 +1510,13 @@ def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
         return False
 
     # 1. Balanced-brace BibTeX entries
-    bib_entries, bib_keys = extract_bibtex_entries(text, include_raw_context=False, fallback_to_key=True)
+    bib_entries, bib_keys = extract_bibtex_entries(work_text, include_raw_context=False, fallback_to_key=True)
     for entry in bib_entries:
         _add(entry)
 
     # 2. LaTeX \bibitem{key} entries
     bibitem_keys: set[str] = set()
-    for m in _BIBITEM_RE.finditer(text):
+    for m in _BIBITEM_RE.finditer(work_text):
         key = m.group(1).strip()
         bibitem_keys.add(key.lower())
         parsed = _parse_reference_block(m.group(2), f"\\bibitem{{{key}}}")
@@ -1369,7 +1525,8 @@ def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
 
     known_tex_keys = bib_keys | bibitem_keys
     if known_tex_keys:
-        for cm in _TEX_CITE_CMD_RE.finditer(text):
+        tex_no_comments = work_text if is_latex else strip_latex_comments(work_text)
+        for cm in _TEX_CITE_CMD_RE.finditer(tex_no_comments):
             for raw_key in cm.group(1).split(","):
                 k = raw_key.strip()
                 if k and k.lower() not in known_tex_keys:
@@ -1381,14 +1538,20 @@ def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
                         "claimed_year": None,
                     })
 
-    scan_text = _clean_latex_markup(_mask_bibtex_and_thebibliography(text))
+    scan_text = _clean_latex_markup(_mask_bibtex_and_thebibliography(work_text))
     covered_spans: list[tuple[int, int]] = []
 
-    # 3. References / Bibliography section items (numbered or unnumbered APA/Vancouver)
-    ref_heading = _REF_HEADING_RE.search(scan_text)
-    if ref_heading:
+    # 3. References / Bibliography section items (supports multiple chapter/supplementary sections)
+    ref_headings = list(_REF_HEADING_RE.finditer(scan_text))
+    for h_idx, ref_heading in enumerate(ref_headings):
         ref_base = ref_heading.end()
-        ref_section = scan_text[ref_base : ref_base + 80_000]
+        hard_cap = min(
+            ref_headings[h_idx + 1].start() if h_idx + 1 < len(ref_headings) else len(scan_text),
+            ref_base + 80_000,
+        )
+        next_sec = _NEXT_SECTION_HEADING_RE.search(scan_text, ref_base + 1, hard_cap)
+        sec_end = next_sec.start() if next_sec else hard_cap
+        ref_section = scan_text[ref_base:sec_end]
         num_matches = list(_NUMBERED_REF_SPLIT_RE.finditer(ref_section))
         if num_matches:
             for idx, nm in enumerate(num_matches):

@@ -472,3 +472,134 @@ def test_v018_bugfix_regressions_author_bibtex_arxiv_dedup_and_search():
         ep = search_verified_literature("trial", limit=1, source="europepmc")
     assert ep["results"][0]["is_retracted"] is True
 
+
+def test_v019_two_letter_surnames_suffixes_latex_comments_retraction_and_inline_verify():
+    import urllib.error
+
+    from citeguard_mcp.cli import main as cli_main
+    from citeguard_mcp.verifier import (
+        _extract_first_author_surname,
+        author_matches_record,
+        check_retraction,
+    )
+
+    # 1. Two-letter surnames ('Kaiming He', 'Yi-Long Wu', 'Fei-Fei Li', 'Andrew Y. Ng') & suffixes ('John Smith Jr.')
+    assert _extract_first_author_surname("Kaiming He") == "He"
+    assert _extract_first_author_surname("Yi-Long Wu") == "Wu"
+    assert _extract_first_author_surname("Fei-Fei Li") == "Li"
+    assert _extract_first_author_surname("Andrew Y. Ng") == "Ng"
+    assert _extract_first_author_surname("John Smith Jr.") == "Smith"
+    assert _extract_first_author_surname("Martin Luther King III") == "King"
+    assert _extract_first_author_surname("van der Waals JD") == "Waals"
+    assert author_matches_record("Kaiming He", ["He, Kaiming", "Zhang, Xiangyu"]) is True
+    assert author_matches_record("Smith", ["John Smith Jr"]) is True
+    assert author_matches_record("John Smith Jr.", ["Smith, John"]) is True
+    assert author_matches_record("John Smith", ["Jumper, John"]) is False
+
+    resnet_record = {
+        "registry": "Crossref",
+        "doi": "10.1109/cvpr.2016.90",
+        "title": "Deep Residual Learning for Image Recognition",
+        "authors": ["He, Kaiming", "Zhang, Xiangyu", "Ren, Shaoqing", "Sun, Jian"],
+        "year": 2016,
+        "journal": "CVPR",
+        "url": "https://doi.org/10.1109/cvpr.2016.90",
+        "is_retracted": False,
+        "retraction_notices": [],
+    }
+    resnet_bib = """
+    @inproceedings{he2016deep,
+      author = {Kaiming He and Xiangyu Zhang and Shaoqing Ren and Jian Sun},
+      title = {Deep Residual Learning for Image Recognition},
+      year = {2016},
+      doi = {10.1109/CVPR.2016.90}
+    }
+    """
+    with patch("citeguard_mcp.verifier._http_get_json", return_value=None), patch(
+        "citeguard_mcp.verifier._lookup_crossref_doi", return_value=resnet_record
+    ):
+        rep = audit_text(resnet_bib)
+    assert rep["verified_count"] == 1
+    assert rep["chimera_count"] == 0
+
+    # 2. Commented-out LaTeX \cite{} and @article must be ignored while \% and percent-encoded URLs stay intact
+    tex_doc = r"""
+    \documentclass{article}
+    \begin{document}
+    Achieved 95\% accuracy \cite{resnet} % \cite{commented_out_todo_ref}
+    % \cite{another_old_key}
+    % @article{old_unused, doi={10.9999/fake.commented}}
+    \end{document}
+    @article{resnet,
+      author = {He, Kaiming},
+      title = {Deep Residual Learning},
+      year = {2016},
+      url = {https://doi.org/10.1109/CVPR.2016.90}
+    }
+    """
+    tex_items = _extract_citations_from_text(tex_doc)
+    assert len(tex_items) == 1
+    assert tex_items[0]["identifier"] == "10.1109/CVPR.2016.90"
+
+    # Markdown '50%' must NOT be treated as a LaTeX comment
+    md_items = _extract_citations_from_text(
+        "Mortality fell by 50% (Jumper et al., 2021; https://doi.org/10.1038/s41586-021-03819-2)."
+    )
+    assert len(md_items) == 1
+    assert md_items[0]["claimed_author"] == "Jumper"
+
+    # 3. Multiple References + Supplementary References sections separated by prose headings
+    multi_ref_md = """
+# References
+1. Jumper J et al. Highly accurate protein structure prediction with AlphaFold. Nature. 2021. doi:10.1038/s41586-021-03819-2
+
+# Appendix
+Inline chimera (Einstein, 2025) https://doi.org/10.1038/nature14539
+
+# Supplementary References
+1. He K et al. Deep Residual Learning for Image Recognition. CVPR. 2016. doi:10.1109/CVPR.2016.90
+"""
+    m_items = {i["identifier"]: i for i in _extract_citations_from_text(multi_ref_md)}
+    assert len(m_items) == 3
+    assert m_items["10.1038/nature14539"]["claimed_author"] == "Einstein"
+    assert m_items["10.1109/CVPR.2016.90"]["claimed_author"] == "He"
+
+    # 4. verify_citation auto-parses inline metadata around DOIs AND full APA citations without DOIs
+    with patch("citeguard_mcp.verifier._http_get_json", return_value=None), patch(
+        "citeguard_mcp.verifier._lookup_crossref_doi", return_value=MOCK_ALPHAFOLD_RECORD
+    ):
+        inline_chimera = verify_citation(
+            "Einstein, A. (2025). Fake Warp Drive Paper. Nature. https://doi.org/10.1038/s41586-021-03819-2"
+        )
+    assert inline_chimera["verdict"] == "CHIMERA_MISMATCH"
+    assert inline_chimera["checks"]["metadata_compared"] is True
+
+    with patch("citeguard_mcp.verifier._http_get_json", side_effect=[
+        {"message": {"items": [{"DOI": "10.1038/s41586-021-03819-2", "title": [MOCK_ALPHAFOLD_RECORD["title"]]}]}},
+        None,
+    ]), patch("citeguard_mcp.verifier._lookup_crossref_doi", return_value=MOCK_ALPHAFOLD_RECORD):
+        full_apa_no_doi = verify_citation(
+            "Jumper, J. et al. (2021). Highly accurate protein structure prediction with AlphaFold. Nature, 596, 583-589."
+        )
+    assert full_apa_no_doi["verdict"] == "VERIFIED"
+    assert full_apa_no_doi["checks"]["metadata_compared"] is True
+
+    # 5. check_retraction reports REGISTRY_UNAVAILABLE on 503 and CLI exits 2 on NOT_FOUND
+    def _raise_503(*args, **kwargs):
+        raise urllib.error.HTTPError("https://api.crossref.org", 503, "Service Unavailable", {}, None)
+
+    with patch("urllib.request.urlopen", side_effect=_raise_503):
+        ret_unavail = check_retraction("10.1038/s41586-021-03819-2")
+    assert ret_unavail["status"] == "REGISTRY_UNAVAILABLE"
+    assert ret_unavail["network_error"] is True
+
+    with patch("citeguard_mcp.cli.check_retraction", return_value={
+        "doi": "10.9999/none",
+        "exists": False,
+        "is_retracted": False,
+        "status": "NOT_FOUND",
+        "message": "Not found",
+    }):
+        assert cli_main(["retraction", "10.9999/none", "--json"]) == 2
+
+

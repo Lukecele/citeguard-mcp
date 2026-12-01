@@ -227,9 +227,18 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, indent=2, ensure_ascii=False))
         else:
             print(_banner())
-            color = MAGENTA if res["is_retracted"] else GREEN
+            if res["status"] == "RETRACTED":
+                color = MAGENTA
+            elif res["status"] == "ACTIVE":
+                color = GREEN
+            else:
+                color = YELLOW
             print(f"\n  {color}{BOLD}{res['status']}{RESET}: {res['message']}\n")
-        return 1 if res["is_retracted"] else 0
+        if res["status"] == "RETRACTED":
+            return 1
+        if res["status"] == "ACTIVE":
+            return 0
+        return 2
 
     return 0
 
