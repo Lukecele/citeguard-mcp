@@ -250,3 +250,114 @@ def test_v016_two_letter_surname_none_date_parts_and_corr_arxiv():
     items = _extract_citations_from_text(tex)
     assert any(it["identifier"] == "arXiv:1409.0473" for it in items)
 
+
+def test_v017_bidirectional_title_similarity_and_metadata_compared():
+    # Regression for short official title ('Deep learning') matched as prefix of hallucinated continuation
+    sim = _title_similarity(
+        "Deep learning for protein folding prediction in rare diseases",
+        "Deep learning",
+    )
+    assert sim < 0.35
+
+    lecun_record = {
+        "registry": "Crossref",
+        "doi": "10.1038/nature14539",
+        "title": "Deep learning",
+        "authors": ["LeCun, Yann", "Bengio, Yoshua", "Hinton, Geoffrey"],
+        "year": 2015,
+        "journal": "Nature",
+        "url": "https://doi.org/10.1038/nature14539",
+        "is_retracted": False,
+        "retraction_notices": [],
+    }
+    with patch("citeguard_mcp.verifier._http_get_json", return_value=None), patch(
+        "citeguard_mcp.verifier._lookup_crossref_doi", return_value=lecun_record
+    ):
+        chimera = verify_citation(
+            "10.1038/nature14539",
+            claimed_title="Deep learning for protein folding prediction in rare diseases",
+            claimed_author="LeCun",
+            claimed_year=2015,
+        )
+        assert chimera["verified"] is False
+        assert chimera["verdict"] == "CHIMERA_MISMATCH"
+        assert chimera["checks"]["title_similarity"] < 0.35
+        assert chimera["checks"]["metadata_compared"] is True
+        assert any("CHIMERA TITLE MISMATCH" in iss for iss in chimera["issues"])
+
+        bare = verify_citation("10.1038/nature14539")
+        assert bare["verdict"] == "VERIFIED"
+        assert bare["checks"]["metadata_compared"] is False
+        assert bare["checks"]["compared_fields"] == []
+
+    # Short acronym titles ('AI in medicine') must not collapse to empty tokens and score 1.0
+    assert _title_similarity("AI in medicine", "AI in finance") < 0.55
+
+
+def test_v017_vancouver_and_plain_apa_without_heading_catch_chimera():
+    vancouver_text = (
+        "1. Pellegrini L, Bonfio C, Chadwick J. Brain organoids and choroid plexus development. "
+        "Nature Neuroscience. 2020;23(5):612-620. PMID: 98765432\n"
+    )
+    apa_line = (
+        "Pellegrini, L., & Bonfio, C. (2020). Brain organoids and choroid plexus development. "
+        "Nature Neuroscience, 23(5), 612-620. https://doi.org/10.1038/s41586-021-03819-2"
+    )
+    bib_entry = """
+    @article{pellegrini2020,
+      author = {Pellegrini, Laura and Bonfio, Claudia},
+      title = {Brain organoids and choroid plexus development},
+      journal = {Nature Neuroscience},
+      year = {2020},
+      doi = {10.1038/s41586-021-03819-2}
+    }
+    """
+
+    v_items = _extract_citations_from_text(vancouver_text)
+    assert len(v_items) == 1
+    assert v_items[0]["identifier"] == "PMID:98765432"
+    assert v_items[0]["claimed_author"] == "Pellegrini"
+    assert v_items[0]["claimed_year"] == 2020
+    assert "Brain organoids" in (v_items[0]["claimed_title"] or "")
+
+    a_items = _extract_citations_from_text(apa_line)
+    b_items = _extract_citations_from_text(bib_entry)
+    assert a_items[0]["claimed_author"] == "Pellegrini"
+    assert a_items[0]["claimed_year"] == 2020
+    assert "Brain organoids" in (a_items[0]["claimed_title"] or "")
+    assert a_items[0]["identifier"] == b_items[0]["identifier"]
+
+    bean_rust_pubmed = {
+        "registry": "PubMed (NCBI)",
+        "pmid": "98765432",
+        "doi": None,
+        "title": "Rust resistance genes in Phaseolus vulgaris common bean cultivars",
+        "authors": ["Pastor-Corrales MA"],
+        "year": 2004,
+        "journal": "Phytopathology",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/98765432/",
+        "is_retracted": False,
+        "retraction_notices": [],
+    }
+    with patch("citeguard_mcp.verifier._lookup_pubmed_pmid", return_value=bean_rust_pubmed):
+        v_report = audit_text(vancouver_text)
+    assert v_report["chimera_count"] == 1
+    assert v_report["verified_count"] == 0
+
+    with patch("citeguard_mcp.verifier._http_get_json", return_value=None), patch(
+        "citeguard_mcp.verifier._lookup_crossref_doi", return_value=MOCK_ALPHAFOLD_RECORD
+    ):
+        apa_report = audit_text(apa_line)
+        bib_report = audit_text(bib_entry)
+    assert apa_report["chimera_count"] == 1
+    assert bib_report["chimera_count"] == 1
+    assert apa_report["results"][0]["verdict"] == bib_report["results"][0]["verdict"] == "CHIMERA_MISMATCH"
+
+    # Also parse full PubMed and arXiv web URLs
+    url_items = _extract_citations_from_text(
+        "See https://pubmed.ncbi.nlm.nih.gov/32345678/ and https://arxiv.org/abs/1706.03762."
+    )
+    ids = {it["identifier"] for it in url_items}
+    assert "PMID:32345678" in ids
+    assert "arXiv:1706.03762" in ids
+

@@ -15,14 +15,21 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-USER_AGENT = "CiteGuard-MCP/0.1.6 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
+USER_AGENT = "CiteGuard-MCP/0.1.7 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
 DEFAULT_TIMEOUT = 10
 RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+TITLE_SIMILARITY_THRESHOLD = 0.55
 _TLS = threading.local()
 
 DOI_REGEX = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b")
-PMID_REGEX = re.compile(r"\bPMID:\s*(\d{4,9})\b", re.IGNORECASE)
-ARXIV_REGEX = re.compile(r"\barXiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?)\b", re.IGNORECASE)
+PMID_REGEX = re.compile(
+    r"(?:\bPMID(?:\s*[:#]\s*|\s+(?=\d{5,9}\b))|https?://(?:www\.)?pubmed\.ncbi\.nlm\.nih\.gov/)(\d{4,9})\b",
+    re.IGNORECASE,
+)
+ARXIV_REGEX = re.compile(
+    r"(?:\barXiv\s*[:#]\s*|https?://arxiv\.org/(?:abs|pdf)/)(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?\b",
+    re.IGNORECASE,
+)
 _CORR_ARXIV_RE = re.compile(r"\bCoRR\s*,?\s*abs/(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+/\d{7})\b", re.IGNORECASE)
 BIBTEX_ENTRY_REGEX = re.compile(r"@(\w+)\s*\{\s*([^,]+),([\s\S]*?)\n\}", re.MULTILINE)
 _BIBITEM_RE = re.compile(
@@ -35,14 +42,25 @@ _REF_HEADING_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _NUMBERED_REF_SPLIT_RE = re.compile(r"(?m)^(?:\[\d{1,3}\]|\d{1,3}\.)\s+")
+_SURNAME_RE = r"[A-Z][A-Za-z\u00C0-\u024F'\-]+"
+_AUTH_LIST_ITEM_RE = rf"{_SURNAME_RE}(?:\s*,\s*[A-Z]\.?(?:\s*[A-Z]\.?)?)?"
 _PROSE_AUTHOR_YEAR_RE = re.compile(
     r"(?:"
-    r"([A-Z][A-Za-z\u00C0-\u024F'\-]+)(?:\s+et\s+al\.|\s+(?:&|and)\s+[A-Z][A-Za-z\u00C0-\u024F'\-]+)?\s*\((\d{4})[a-z]?\)"
+    rf"({_SURNAME_RE})(?:\s*,\s*[A-Z]\.?(?:\s*[A-Z]\.?)?)?(?:\s+et\s+al\.|\s*(?:,|&|and)\s*{_AUTH_LIST_ITEM_RE}){{0,4}}\s*\(\s*((?:19|20)\d{{2}})[a-z]?\s*\)"
     r"|"
-    r"\(\s*([A-Z][A-Za-z\u00C0-\u024F'\-]+)(?:\s+et\s+al\.|\s+(?:&|and)\s+[A-Z][A-Za-z\u00C0-\u024F'\-]+)?\s*,?\s*(\d{4})[a-z]?\s*\)"
+    rf"\(\s*({_SURNAME_RE})(?:\s+et\s+al\.|\s*(?:&|and)\s*{_SURNAME_RE})?(?:\s*,\s*[A-Za-z0-9\s.&'\-]{{0,40}}?)?\s*((?:19|20)\d{{2}})[a-z]?\s*\)"
     r")"
 )
 _REF_ENTRY_YEAR_RE = re.compile(r"(?:^|[\s\.;,(])((?:19|20)\d{2})[a-z]?(?:[\s\.;,):]|$)")
+_TITLE_STOPWORDS = {
+    "the", "a", "an", "of", "in", "on", "for", "and", "or", "to", "with", "by", "from", "at", "via", "as",
+}
+_PROSE_NON_AUTHOR_WORDS = {
+    "as", "in", "on", "at", "by", "to", "for", "of", "the", "a", "an", "and", "or", "with", "from",
+    "see", "check", "we", "our", "this", "that", "these", "those", "however", "recent", "using",
+    "based", "during", "after", "before", "study", "studies", "paper", "papers", "trial", "trials",
+    "showed", "shown", "found", "reported", "claimed", "fig", "figure", "table", "note", "here",
+}
 
 COMMON_GENES_TARGETS = [
     "EGFR", "KRAS", "TP53", "BRAF", "ALK", "ROS1", "MET", "PIK3CA",
@@ -181,21 +199,27 @@ def _normalize_text(text: str) -> str:
 
 
 def _title_similarity(claimed: str, actual: str) -> float:
+    """Compute symmetric bidirectional word-overlap similarity (Jaccard over normalized content words)."""
     c_norm = _normalize_text(claimed)
     a_norm = _normalize_text(actual)
     if not c_norm or not a_norm:
         return 1.0
-    if c_norm in a_norm or a_norm in c_norm:
+    if c_norm == a_norm:
         return 1.0
-    stop = {"the", "a", "an", "of", "in", "on", "for", "and", "to", "with", "by", "from", "at", "via"}
-    c_tokens = {t for t in c_norm.split() if len(t) > 2 and t not in stop}
-    a_tokens = {t for t in a_norm.split() if len(t) > 2 and t not in stop}
+
+    c_words = c_norm.split()
+    a_words = a_norm.split()
+    c_tokens = {t for t in c_words if len(t) > 2 and t not in _TITLE_STOPWORDS}
+    a_tokens = {t for t in a_words if len(t) > 2 and t not in _TITLE_STOPWORDS}
     if not c_tokens or not a_tokens:
-        return 1.0
+        c_tokens = {t for t in c_words if t not in _TITLE_STOPWORDS} or set(c_words)
+        a_tokens = {t for t in a_words if t not in _TITLE_STOPWORDS} or set(a_words)
+    if not c_tokens or not a_tokens:
+        return 0.0
+
     overlap = len(c_tokens & a_tokens)
-    jaccard = overlap / len(c_tokens | a_tokens)
-    recall = overlap / min(len(c_tokens), len(a_tokens))
-    return round(max(jaccard, recall * 0.9), 3)
+    union = len(c_tokens | a_tokens)
+    return round(overlap / union, 3) if union else 0.0
 
 
 def _clean_doi(raw: str) -> str:
@@ -544,11 +568,14 @@ def verify_citation(
 
     issues: list[str] = []
     checks: dict[str, Any] = {}
+    compared_fields: list[str] = []
 
     if claimed_title:
         sim = _title_similarity(claimed_title, record.get("title", ""))
         checks["title_similarity"] = sim
-        if sim < 0.48:
+        if record.get("title"):
+            compared_fields.append("title")
+        if sim < TITLE_SIMILARITY_THRESHOLD:
             issues.append(
                 f"CHIMERA TITLE MISMATCH: Claimed title '{claimed_title}' does not match registry title "
                 f"'{record.get('title')}' (similarity={sim:.0%})."
@@ -564,6 +591,8 @@ def verify_citation(
         }
         author_match = bool(c_tokens and any(tok in actual_tokens for tok in c_tokens))
         checks["author_match"] = author_match
+        if record.get("authors"):
+            compared_fields.append("author")
         if not author_match and record.get("authors"):
             issues.append(
                 f"CHIMERA AUTHOR MISMATCH: Claimed author '{claimed_author}' not found among actual authors "
@@ -574,8 +603,12 @@ def verify_citation(
         c_yr = int(str(claimed_year).strip())
         a_yr = int(record["year"])
         checks["year_delta"] = abs(c_yr - a_yr)
+        compared_fields.append("year")
         if abs(c_yr - a_yr) > 1:
             issues.append(f"YEAR MISMATCH: Claimed publication year {c_yr} differs from official registry year {a_yr}.")
+
+    checks["compared_fields"] = compared_fields
+    checks["metadata_compared"] = bool(compared_fields)
 
     if record.get("is_retracted"):
         issues.append(f"RETRACTED PAPER ALERT: This work has been flagged as RETRACTED ({', '.join(record.get('retraction_notices', []))}).")
@@ -615,9 +648,231 @@ def _clean_latex_markup(text: str) -> str:
     return out
 
 
+_BIB_STRIP_RE = re.compile(
+    r"(?:https?://\S+|doi\s*[:#]\s*\S+|pmid\s*[:#]?\s*\d{4,9}|arxiv\s*[:#]?\s*\S+|CoRR\s*,?\s*abs/\S+).*$",
+    re.IGNORECASE,
+)
+_VANCOUVER_OR_APA_START_RE = re.compile(
+    r"^(?:[A-Z][A-Za-z\u00C0-\u024F'\-]+,\s+[A-Z]|"
+    r"(?:(?:van|von|de|di|la|del|der)\s+)?[A-Z][A-Za-z\u00C0-\u024F'\-]+\s+[A-Z]{1,3}[.,\s])"
+)
+_APA_HEAD_RE = re.compile(
+    r"^(?P<authors>[A-Z][^\n]{1,220}?)\s*\(\s*(?P<year>(?:19|20)\d{2})[a-z]?\s*\)\s*\.?\s+(?P<rest>.+)$"
+)
+_VENUE_TAIL_CLEAN_RE = re.compile(
+    r"[,.;\s]+(?:(?:19|20)\d{2}[a-z]?(?:\s*[;,]\s*\d+(?:\(\d+\))?(?::\s*\d+(?:[-–]\d+)?)?)?"
+    r"|\d+(?:\(\d+\))?:\s*\d+(?:[-–]\d+)?)$"
+)
+
+
+def _looks_like_author_header(author_text: str) -> bool:
+    """Heuristically verify a leading segment looks like author names rather than prose."""
+    cleaned = re.sub(r"\s+", " ", (author_text or "").strip(" ,.;:()[]"))
+    if not cleaned or len(cleaned) > 220 or re.search(r"\d", cleaned):
+        return False
+    words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", cleaned)
+    if not words:
+        return False
+    first_word = words[0].lower()
+    if first_word in _PROSE_NON_AUTHOR_WORDS:
+        return False
+    if re.search(r",\s*[A-Z]\.?|\bet\s+al\b|\s&\s|\b[A-Z]{1,3}\.?$", cleaned):
+        # Reject prose snippets that happen to end in uppercase acronym or '&'
+        prose_hits = sum(1 for w in words if w.lower() in _PROSE_NON_AUTHOR_WORDS and w.lower() not in {"and", "van", "von", "de", "di", "la", "del", "der"})
+        return prose_hits == 0
+    if len(words) <= 4 and all(w[0].isupper() or w.lower() in {"and", "van", "von", "de", "di", "la", "del", "der"} for w in words):
+        return True
+    return False
+
+
+def _extract_first_author_surname(author_text: str) -> str | None:
+    """Extract primary author surname from 'Last, F.', 'Last FI.', or 'First Last' citation formats."""
+    cleaned = re.sub(r"\s+", " ", (author_text or "").strip(" ,.;:"))
+    if not cleaned:
+        return None
+    clause_m = re.match(r"^([A-Z][A-Za-z\u00C0-\u024F'\-]+(?:\s+[A-Z]{1,3})?)\.\s+", cleaned)
+    if clause_m:
+        head = clause_m.group(1)
+    else:
+        head = re.split(r"\s+(?:and|&)\s+|;|\s+et\s+al\.?", cleaned, maxsplit=1)[0].strip()
+    if "," in head:
+        before_comma, after_comma = [p.strip() for p in head.split(",", 1)]
+        before_words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", before_comma)
+        after_words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", after_comma)
+        if not before_words:
+            return after_words[0] if after_words else None
+        # Vancouver multi-author: 'Quadrato G, Brown J' or 'Lancaster MA, Renner M' -> strip trailing uppercase initials
+        if len(before_words) >= 2 and before_words[-1].isupper() and len(before_words[-1]) <= 3 and len(before_words[-2]) >= 2:
+            return before_words[-2]
+        if len(before_words) == 1 or (after_words and (len(after_words[0]) <= 2 or after_words[0].isupper())):
+            return before_words[-1]
+        if len(before_words) >= 2 and any(tok.lower() in {"van", "von", "de", "di", "la"} for tok in before_words[:-1]):
+            return before_words[-1]
+        return before_words[-1]
+    words = re.findall(r"[A-Za-z\u00C0-\u024F'\-]+", head)
+    if not words:
+        return None
+    if len(words) >= 2 and (len(words[-1]) <= 2 or words[-1].isupper()) and len(words[0]) >= 2 and words[0][0].isupper():
+        return words[0]
+    return words[-1]
+
+
+def _extract_reference_year(cleaned: str, tail_text: str = "") -> int | None:
+    """Prefer explicit venue year after title over numbers inside the paper title."""
+    if tail_text:
+        tail_years = _REF_ENTRY_YEAR_RE.findall(tail_text)
+        if tail_years:
+            return int(tail_years[0])
+    all_years = _REF_ENTRY_YEAR_RE.findall(cleaned)
+    return int(all_years[-1]) if all_years else None
+
+
+def _split_authors_and_title(
+    no_tail: str,
+    *,
+    strict_author_header: bool = False,
+) -> tuple[str | None, str | None, int | None, str]:
+    """Split a formatted reference string into (author_surname, claimed_title, explicit_year, tail_text)."""
+    work = re.sub(r"^\s*(?:\[\d{1,3}\]|\d{1,3}[.)])\s+", "", no_tail).strip()
+    if not work:
+        return None, None, None, ""
+
+    explicit_year: int | None = None
+    apa_m = _APA_HEAD_RE.match(work)
+    if apa_m and _looks_like_author_header(apa_m.group("authors")):
+        author = _extract_first_author_surname(apa_m.group("authors"))
+        explicit_year = int(apa_m.group("year"))
+        rest = apa_m.group("rest").lstrip(" .,;:")
+    else:
+        et_al_m = re.search(r"\bet\s+al\.?\s+", work)
+        if et_al_m and et_al_m.start() < 180 and (not strict_author_header or _looks_like_author_header(work[: et_al_m.start()])):
+            author = _extract_first_author_surname(work[: et_al_m.start()])
+            rest = work[et_al_m.end() :].lstrip(" .,;:")
+        else:
+            split_m = re.search(
+                r"(?:(?<![A-Z])\.\s+|\b[A-Z]{1,3}\.\s+(?!(?:[A-Z]{1,3}\.|et\s+al\b))[A-Z0-9][A-Za-z0-9'\-]*(?:\s+|$))",
+                work,
+            )
+            if split_m and split_m.start() < 220:
+                header_with_init = work[: split_m.end()].strip()
+                header_base = work[: split_m.start()].strip()
+                if strict_author_header and not (_looks_like_author_header(header_with_init) or _looks_like_author_header(header_base)):
+                    return None, None, None, work
+                author = _extract_first_author_surname(header_base)
+                # Keep the matched first title word if the regex consumed '[A-Z]{1,3}. Word'
+                init_end_m = re.search(r"\b[A-Z]{1,3}\.\s+", work[split_m.start() : split_m.end()])
+                if init_end_m:
+                    rest = work[split_m.start() + init_end_m.end() :].lstrip(" .,;:")
+                else:
+                    rest = work[split_m.end() :].lstrip(" .,;:")
+            else:
+                if strict_author_header and not _looks_like_author_header(work):
+                    return None, None, None, work
+                author = _extract_first_author_surname(work)
+                rest = work if not strict_author_header else ""
+
+    if not rest:
+        return author, None, explicit_year, ""
+
+    sentences = [
+        s.strip(" \"'.,;:")
+        for s in re.split(r"(?<!\b[A-Za-z])(?<!et al)\.\s+|\?\s+", rest)
+        if s.strip()
+    ]
+    if not sentences:
+        return author, None, explicit_year, rest
+
+    raw_first = sentences[0]
+    cleaned_cand = _VENUE_TAIL_CLEAN_RE.sub("", raw_first).strip(" \"'.,;:")
+    alpha_words = re.findall(r"[A-Za-z\u00C0-\u024F]{2,}", cleaned_cand)
+    is_short_journal_year = (
+        raw_first != cleaned_cand
+        and len(alpha_words) <= 2
+        and len(cleaned_cand) < 12
+    )
+    if len(cleaned_cand) < 10 or len(alpha_words) < 2 or is_short_journal_year:
+        picked = next(
+            (
+                cand
+                for s in sentences[1:3]
+                for cand in [_VENUE_TAIL_CLEAN_RE.sub("", s).strip(" \"'.,;:")]
+                if len(cand) >= 14 and len(re.findall(r"[A-Za-z\u00C0-\u024F]{2,}", cand)) >= 2
+            ),
+            "",
+        )
+        title_cand = picked or None
+    else:
+        title_cand = cleaned_cand
+
+    tail_text = ". ".join(sentences[1:]) if len(sentences) > 1 else raw_first
+    return author, title_cand, explicit_year, tail_text
+
+
+def _mask_bibtex_and_thebibliography(text: str) -> str:
+    """Replace @bib blocks and LaTeX thebibliography blocks with spaces to avoid double-scanning."""
+    chars = list(text)
+
+    def _blank(start: int, end: int) -> None:
+        for i in range(start, min(end, len(chars))):
+            if chars[i] != "\n":
+                chars[i] = " "
+
+    start_re = re.compile(r"@(\w+)\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
+    pos = 0
+    n = len(text)
+    while True:
+        m = start_re.search(text, pos)
+        if not m:
+            break
+        if m.group(1).lower() in {"comment", "preamble", "string"}:
+            pos = m.end()
+            continue
+        depth = 1
+        idx = m.end()
+        while idx < n and depth > 0:
+            if text[idx] == "{":
+                depth += 1
+            elif text[idx] == "}":
+                depth -= 1
+            idx += 1
+        _blank(m.start(), idx)
+        pos = idx
+
+    for m in re.finditer(r"\\begin\{thebibliography\}[\s\S]*?\\end\{thebibliography\}", text, re.IGNORECASE):
+        _blank(m.start(), m.end())
+
+    return "".join(chars)
+
+
+def _coalesce_unnumbered_reference_lines(ref_section: str) -> list[str]:
+    """Rejoin multi-line wrapped APA/Harvard/Vancouver/Nature references inside text sections."""
+    entries: list[str] = []
+    current: list[str] = []
+
+    for raw_line in ref_section.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if current:
+                entries.append(" ".join(current))
+                current = []
+            continue
+        prev_has_id = bool(current and (DOI_REGEX.search(current[-1]) or PMID_REGEX.search(current[-1]) or ARXIV_REGEX.search(current[-1])))
+        starts_new = bool(_VANCOUVER_OR_APA_START_RE.match(line))
+        if current and (prev_has_id or starts_new):
+            entries.append(" ".join(current))
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        entries.append(" ".join(current))
+    return [e for e in entries if len(e) >= 20]
+
+
 def _extract_prose_context(text: str, match_start: int) -> tuple[str | None, int | None]:
-    """Inspect ~180 characters preceding an inline identifier for '(Author, Year)' cues."""
-    window = text[max(0, match_start - 180) : match_start]
+    """Inspect up to ~320 chars in the current paragraph before an inline identifier for '(Author, Year)' cues."""
+    para_break = text.rfind("\n\n", 0, match_start)
+    floor = max(0, match_start - 320, (para_break + 2) if para_break != -1 else 0)
+    window = text[floor:match_start]
     matches = list(_PROSE_AUTHOR_YEAR_RE.finditer(window))
     if not matches:
         return None, None
@@ -627,13 +882,23 @@ def _extract_prose_context(text: str, match_start: int) -> tuple[str | None, int
     return author, int(year_str) if year_str and year_str.isdigit() else None
 
 
-def _parse_reference_block(ref_text: str, idx_label: str) -> dict[str, Any] | None:
+def parse_reference_line(
+    ref_text: str,
+    idx_label: str,
+    *,
+    strict_author_header: bool = False,
+    include_raw_context: bool = False,
+) -> dict[str, Any] | None:
+    """Parse a bibliography, \\bibitem, numbered, or standalone plain-text reference into identifier + metadata."""
+    raw_blocks = [b.strip() for b in re.split(r"\\newblock\b", ref_text) if b.strip()] if "\\newblock" in ref_text else []
     cleaned = " ".join(_clean_latex_markup(ref_text).split()).strip()
-    if len(cleaned) < 20:
+    if len(cleaned) < 16:
         return None
+
     doi_m = DOI_REGEX.search(cleaned)
     pmid_m = PMID_REGEX.search(cleaned)
     arxiv_m = ARXIV_REGEX.search(cleaned) or _CORR_ARXIV_RE.search(cleaned)
+
     ident: str | None = None
     if doi_m:
         ident = _clean_doi(doi_m.group(1))
@@ -642,31 +907,121 @@ def _parse_reference_block(ref_text: str, idx_label: str) -> dict[str, Any] | No
     elif arxiv_m:
         ident = f"arXiv:{arxiv_m.group(1)}"
 
-    year_m = _REF_ENTRY_YEAR_RE.search(cleaned)
-    claimed_year = int(year_m.group(1)) if year_m else None
-    first_author_m = re.match(r"^\s*([A-Z][A-Za-z\u00C0-\u024F'\-]+)(?:[\s,])", cleaned)
-    claimed_author = first_author_m.group(1) if first_author_m else None
+    explicit_year: int | None = None
+    tail_text = ""
+    if len(raw_blocks) >= 2:
+        claimed_author = _extract_first_author_surname(" ".join(_clean_latex_markup(raw_blocks[0]).split()))
+        raw_title_blk = _BIB_STRIP_RE.sub("", " ".join(_clean_latex_markup(raw_blocks[1]).split())).strip(" .\"',;")
+        claimed_title = raw_title_blk if len(raw_title_blk) >= 10 else None
+        tail_text = " ".join(_clean_latex_markup(" ".join(raw_blocks[2:])).split())
+    else:
+        no_tail = _BIB_STRIP_RE.sub("", cleaned)
+        no_tail = re.sub(r"[\[(]\s*(?:PubMed|DOI|arXiv)?\s*$", "", no_tail, flags=re.IGNORECASE)
+        no_tail = re.sub(r"(?:available\s+(?:from|at))\s*:?\s*$", "", no_tail, flags=re.IGNORECASE).strip()
+        claimed_author, claimed_title, explicit_year, tail_text = _split_authors_and_title(
+            no_tail,
+            strict_author_header=strict_author_header,
+        )
 
-    no_tail = re.sub(r"(?:https?://\S+|doi:\s*\S+|pmid:\s*\d+|arxiv:\s*\S+).*$", "", cleaned, flags=re.IGNORECASE)
-    sentences = [s.strip(" \"'.") for s in re.split(r"\.\s+|\?\s+", no_tail) if len(s.strip()) >= 18]
-    claimed_title: str | None = None
-    if len(sentences) >= 2:
-        claimed_title = max(sentences[1:3], key=len)
-    elif not ident and sentences:
-        claimed_title = sentences[0]
+    claimed_year = explicit_year or _extract_reference_year(cleaned, tail_text)
 
-    if not ident and claimed_title and len(claimed_title) >= 20:
+    if not ident and claimed_title and len(claimed_title) >= 16:
         ident = f"{claimed_title} ({claimed_year})" if claimed_year else claimed_title
     if not ident:
         return None
 
-    return {
-        "source_label": f"Reference {idx_label}" if ident == claimed_title else f"Reference {idx_label} ({ident[:38]})",
+    item: dict[str, Any] = {
+        "source_label": f"Reference {idx_label}" if ident == claimed_title or (claimed_title and ident.startswith(claimed_title)) else f"Reference {idx_label} ({ident[:38]})",
         "identifier": ident,
         "claimed_title": claimed_title,
         "claimed_author": claimed_author,
         "claimed_year": claimed_year,
     }
+    if include_raw_context:
+        item["raw_context"] = cleaned[:240]
+    return item
+
+
+def _parse_reference_block(ref_text: str, idx_label: str) -> dict[str, Any] | None:
+    return parse_reference_line(ref_text, idx_label)
+
+
+def _extract_inline_reference_metadata(
+    text: str,
+    match_start: int,
+    match_end: int,
+) -> tuple[str | None, str | None, int | None]:
+    """Extract (claimed_title, claimed_author, claimed_year) from the enclosing plain-text reference or prose."""
+    line_start = text.rfind("\n", 0, match_start) + 1
+    line_end_idx = text.find("\n", match_end)
+    line_end = line_end_idx if line_end_idx != -1 else len(text)
+    segment = text[line_start:line_end].strip()
+
+    # Check if wrapped across previous non-empty line without another citation ID
+    if line_start > 1 and not _VANCOUVER_OR_APA_START_RE.match(segment) and not _NUMBERED_REF_SPLIT_RE.match(segment):
+        prev_nl = text.rfind("\n", 0, line_start - 1)
+        prev_line = text[prev_nl + 1 : line_start - 1].strip()
+        if (
+            prev_line
+            and not DOI_REGEX.search(prev_line)
+            and not PMID_REGEX.search(prev_line)
+            and not ARXIV_REGEX.search(prev_line)
+            and (_VANCOUVER_OR_APA_START_RE.match(prev_line) or _NUMBERED_REF_SPLIT_RE.match(prev_line))
+        ):
+            segment = f"{prev_line} {segment}"
+
+    # If multiple identifiers share one line, bound strictly after the preceding identifier
+    prefix_slice = text[line_start:match_start]
+    last_prev_end = -1
+    for rx in (DOI_REGEX, PMID_REGEX, ARXIV_REGEX):
+        for pm in rx.finditer(prefix_slice):
+            if pm.end() > last_prev_end:
+                last_prev_end = pm.end()
+    if last_prev_end != -1:
+        segment = text[line_start + last_prev_end : line_end].lstrip(" .,;)]")
+
+    parsed = parse_reference_line(segment, "inline", strict_author_header=True)
+    if parsed and (parsed.get("claimed_title") or (parsed.get("claimed_author") and parsed.get("claimed_year"))):
+        return parsed.get("claimed_title"), parsed.get("claimed_author"), parsed.get("claimed_year")
+
+    author, year = _extract_prose_context(text, match_start)
+    return None, author, year
+
+
+def _coalesce_numbered_blocks_anywhere(text: str) -> list[tuple[str, str]]:
+    """Collect numbered reference entries (1. ... or [1] ...) anywhere in text without needing a heading."""
+    lines = text.splitlines()
+    entries: list[tuple[str, str]] = []
+    cur_label: str | None = None
+    cur_lines: list[str] = []
+
+    def _flush() -> None:
+        nonlocal cur_label, cur_lines
+        if cur_label is not None and cur_lines:
+            joined = " ".join(cur_lines).strip()
+            has_id = bool(DOI_REGEX.search(joined) or PMID_REGEX.search(joined) or ARXIV_REGEX.search(joined) or _CORR_ARXIV_RE.search(joined))
+            if has_id:
+                entries.append((cur_label, joined))
+        cur_label = None
+        cur_lines = []
+
+    for raw in lines:
+        s = raw.strip()
+        if not s:
+            _flush()
+            continue
+        m = _NUMBERED_REF_SPLIT_RE.match(s)
+        if m:
+            _flush()
+            cur_label = m.group(0).strip()
+            cur_lines = [s[m.end() :].strip()]
+        elif cur_label is not None:
+            if DOI_REGEX.search(cur_lines[-1]) or PMID_REGEX.search(cur_lines[-1]) or ARXIV_REGEX.search(cur_lines[-1]):
+                _flush()
+            else:
+                cur_lines.append(s)
+    _flush()
+    return entries
 
 
 def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
@@ -756,9 +1111,9 @@ def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
                         "claimed_year": None,
                     })
 
-    scan_text = _clean_latex_markup(text)
+    scan_text = _clean_latex_markup(_mask_bibtex_and_thebibliography(text))
 
-    # 3. References / Bibliography section items
+    # 3. References / Bibliography section items (numbered or unnumbered APA/Vancouver)
     ref_heading = _REF_HEADING_RE.search(scan_text)
     if ref_heading:
         ref_section = scan_text[ref_heading.end() : ref_heading.end() + 80_000]
@@ -767,55 +1122,47 @@ def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
         if len(chunks) > 1:
             for idx, chunk in enumerate(chunks[1:]):
                 lbl = markers[idx].strip() if idx < len(markers) else f"#{idx + 1}"
-                parsed = _parse_reference_block(chunk, lbl)
+                parsed = parse_reference_line(chunk, lbl)
+                if parsed:
+                    _add(parsed)
+        else:
+            for line_no, block in enumerate(_coalesce_unnumbered_reference_lines(ref_section), start=1):
+                parsed = parse_reference_line(block, f"#{line_no}")
                 if parsed:
                     _add(parsed)
 
-    # 4. Inline DOIs with prose (Author, Year) chimera cues
+    # 3b. Unheaded numbered reference lists (e.g., pasted Vancouver lists without a "References" heading)
+    for lbl, block in _coalesce_numbered_blocks_anywhere(scan_text):
+        parsed = parse_reference_line(block, lbl, strict_author_header=True)
+        if parsed:
+            _add(parsed)
+
+    # 4-6. Inline DOIs, PMIDs, arXiv IDs & CoRR references (with plain-text reference OR prose metadata cues)
+    def _add_inline(ident: str, source_label: str, start: int, end: int) -> None:
+        title, author, year = _extract_inline_reference_metadata(scan_text, start, end)
+        _add({
+            "source_label": source_label,
+            "identifier": ident,
+            "claimed_title": title,
+            "claimed_author": author,
+            "claimed_year": year,
+        })
+
     for m in DOI_REGEX.finditer(scan_text):
         doi = _clean_doi(m.group(1))
-        author, year = _extract_prose_context(scan_text, m.start())
-        _add({
-            "source_label": f"DOI {doi}",
-            "identifier": doi,
-            "claimed_title": None,
-            "claimed_author": author,
-            "claimed_year": year,
-        })
+        _add_inline(doi, f"DOI {doi}", m.start(), m.end())
 
-    # 5. Inline PMIDs with prose cues
     for m in PMID_REGEX.finditer(scan_text):
         pmid = f"PMID:{m.group(1)}"
-        author, year = _extract_prose_context(scan_text, m.start())
-        _add({
-            "source_label": pmid,
-            "identifier": pmid,
-            "claimed_title": None,
-            "claimed_author": author,
-            "claimed_year": year,
-        })
+        _add_inline(pmid, pmid, m.start(), m.end())
 
-    # 6. Inline arXiv IDs & CoRR abs/YYYY.NNNNN with prose cues
     for m in ARXIV_REGEX.finditer(scan_text):
         ax = f"arXiv:{m.group(1)}"
-        author, year = _extract_prose_context(scan_text, m.start())
-        _add({
-            "source_label": ax,
-            "identifier": ax,
-            "claimed_title": None,
-            "claimed_author": author,
-            "claimed_year": year,
-        })
+        _add_inline(ax, ax, m.start(), m.end())
+
     for m in _CORR_ARXIV_RE.finditer(scan_text):
         ax = f"arXiv:{m.group(1)}"
-        author, year = _extract_prose_context(scan_text, m.start())
-        _add({
-            "source_label": ax,
-            "identifier": ax,
-            "claimed_title": None,
-            "claimed_author": author,
-            "claimed_year": year,
-        })
+        _add_inline(ax, ax, m.start(), m.end())
 
     return extracted
 
@@ -823,13 +1170,15 @@ def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
 def audit_text(text: str, max_workers: int = 6) -> dict[str, Any]:
     """
     Scan any Markdown, LaTeX, BibTeX, or LLM response text, extract all DOIs, PMIDs, arXiv IDs,
-    BibTeX/\\bibitem entries, and prose (Author, Year) cues, verify concurrently, and return an Integrity Report.
+    BibTeX/\\bibitem entries, and plain-text Vancouver/APA/prose cues, verify concurrently, and return an Integrity Report.
     """
     items = _extract_citations_from_text(text)
     if not items:
         return {
             "total_citations": 0,
             "verified_count": 0,
+            "metadata_verified_count": 0,
+            "id_only_count": 0,
             "chimera_count": 0,
             "fabricated_count": 0,
             "retracted_count": 0,
@@ -863,6 +1212,10 @@ def audit_text(text: str, max_workers: int = 6) -> dict[str, Any]:
         results = list(ex.map(_check_one, items))
 
     verified_count = sum(1 for r in results if r["verdict"] == "VERIFIED")
+    metadata_verified_count = sum(
+        1 for r in results if r["verdict"] == "VERIFIED" and (r.get("checks") or {}).get("metadata_compared")
+    )
+    id_only_count = verified_count - metadata_verified_count
     chimera_count = sum(1 for r in results if r["verdict"] == "CHIMERA_MISMATCH")
     fabricated_count = sum(1 for r in results if r["verdict"] == "FABRICATED_OR_UNRESOLVED")
     retracted_count = sum(1 for r in results if r["verdict"] == "RETRACTED")
@@ -870,9 +1223,15 @@ def audit_text(text: str, max_workers: int = 6) -> dict[str, Any]:
     total = len(results)
     score = round((verified_count / total) * 100.0, 1) if total else 100.0
 
+    verified_detail = f"{verified_count} VERIFIED"
+    if id_only_count > 0:
+        verified_detail += f" ({metadata_verified_count} metadata-checked, {id_only_count} ID-only)"
+
     return {
         "total_citations": total,
         "verified_count": verified_count,
+        "metadata_verified_count": metadata_verified_count,
+        "id_only_count": id_only_count,
         "chimera_count": chimera_count,
         "fabricated_count": fabricated_count,
         "retracted_count": retracted_count,
@@ -880,7 +1239,7 @@ def audit_text(text: str, max_workers: int = 6) -> dict[str, Any]:
         "integrity_score": score,
         "results": results,
         "summary": (
-            f"Audited {total} citation(s): {verified_count} VERIFIED, "
+            f"Audited {total} citation(s): {verified_detail}, "
             f"{chimera_count} CHIMERA_MISMATCH, {fabricated_count} FABRICATED/BROKEN, "
             f"{retracted_count} RETRACTED, {unavailable_count} REGISTRY_UNAVAILABLE (Integrity Score: {score}%)."
         ),

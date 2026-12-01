@@ -37,8 +37,10 @@ def _banner() -> str:
     )
 
 
-def _badge(verdict: str) -> str:
+def _badge(verdict: str, checks: dict | None = None) -> str:
     if verdict == "VERIFIED":
+        if checks is not None and checks.get("metadata_compared") is False:
+            return f"{CYAN}{BOLD}✔ ID RESOLVES (metadata not compared){RESET}"
         return f"{GREEN}{BOLD}✔ VERIFIED{RESET}"
     if verdict == "CHIMERA_MISMATCH":
         return f"{YELLOW}{BOLD}⚠ CHIMERA MISMATCH{RESET}"
@@ -51,7 +53,10 @@ def _badge(verdict: str) -> str:
 
 def _print_verify_result(res: dict) -> None:
     print(_banner())
-    print(f"\n  Status   : {_badge(res['verdict'])}")
+    checks = res.get("checks") or {}
+    print(f"\n  Status   : {_badge(res['verdict'], checks)}")
+    if "title_similarity" in checks:
+        print(f"  TitleFit : {checks['title_similarity']:.0%}")
     rec = res.get("record")
     if rec:
         print(f"  Registry : {CYAN}{res.get('registry')}{RESET}")
@@ -97,7 +102,7 @@ def _print_audit_report(report: dict) -> None:
         if len(title) > 64:
             title = title[:61] + "..."
         reg = f" [{r['registry']}]" if r.get("registry") else ""
-        print(f"  {BOLD}#{idx:02d}{RESET} {_badge(r['verdict'])}{DIM}{reg}{RESET} — {BOLD}{r.get('source_label')}{RESET}")
+        print(f"  {BOLD}#{idx:02d}{RESET} {_badge(r['verdict'], r.get('checks'))}{DIM}{reg}{RESET} — {BOLD}{r.get('source_label')}{RESET}")
         if rec.get("title"):
             yr = rec.get("year") or "n.d."
             auth = (rec.get("authors") or ["Unknown"])[0]

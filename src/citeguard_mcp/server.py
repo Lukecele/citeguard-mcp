@@ -54,8 +54,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "claimed_title": {
                     "type": "string",
                     "description": (
-                        "Optional title claimed by the manuscript or LLM. Compared via normalized token similarity "
-                        "(threshold >= 0.48) against the official registry title to detect chimera title swaps."
+                        "Optional title claimed by the manuscript or LLM. Compared via symmetric word overlap "
+                        "(threshold >= 0.55) against the official registry title to detect chimera title swaps."
                     ),
                 },
                 "claimed_author": {
