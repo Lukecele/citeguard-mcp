@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -13,7 +14,9 @@ from .verifier import (
     audit_text,
     check_retraction,
     generate_bibtex,
+    generate_ris,
     search_verified_literature,
+    strip_latex_comments,
     verify_citation,
 )
 
@@ -113,6 +116,42 @@ def _print_audit_report(report: dict) -> None:
     print(f"  {DIM}Web UI for PDF/DOCX/Overleaf .zip & PDF Certificates: https://lucacelebrano.me/citeguard/{RESET}\n")
 
 
+def _format_github_step_summary(report: dict) -> str:
+    """Render a concise GitHub Actions Markdown Step Summary for PR/CI workflows."""
+    total = report["total_citations"]
+    score = report["integrity_score"]
+    lines = [
+        f"## 🛡️ CiteGuard Citation Audit — `{score:.1f}%` Integrity Score",
+        "",
+        "| Total | ✅ Verified | ⚠️ Chimera | ❌ Fabricated / 404 | 🚨 Retracted | ⏳ Unavailable |",
+        "|---:|---:|---:|---:|---:|---:|",
+        (
+            f"| {total} | {report['verified_count']} | {report['chimera_count']} | "
+            f"{report['fabricated_count']} | {report['retracted_count']} | {report.get('unavailable_count', 0)} |"
+        ),
+        "",
+    ]
+    flagged = [r for r in report.get("results", []) if r.get("verdict") != "VERIFIED"]
+    if flagged:
+        lines.extend([
+            "### Flagged Citations",
+            "",
+            "| # | Verdict | Citation | Findings |",
+            "|---:|---|---|---|",
+        ])
+        for idx, r in enumerate(report.get("results", []), start=1):
+            if r.get("verdict") == "VERIFIED":
+                continue
+            src = str(r.get("source_label") or r.get("query") or "").replace("|", "\\|")
+            issues = "; ".join(r.get("issues") or [r.get("verdict", "FLAGGED")]).replace("|", "\\|")
+            lines.append(f"| {idx} | `{r['verdict']}` | {src} | {issues} |")
+        lines.append("")
+    elif total > 0:
+        lines.append("All extracted citations resolved cleanly against official scholarly registries.")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="citeguard",
@@ -133,14 +172,26 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--json", action="store_true", help="Output raw JSON.")
 
     # 3. audit
-    p_aud = sub.add_parser("audit", help="Audit all citations in a Markdown, LaTeX, BibTeX, or text file.")
-    p_aud.add_argument("file", nargs="?", help="Path to .md, .tex, .bib, or .txt file (or '-' for stdin).")
+    p_aud = sub.add_parser(
+        "audit",
+        help="Audit all citations across one or more Markdown, LaTeX, BibTeX, RIS (.ris), PubMed (.nbib), EndNote (.enw), or text files.",
+    )
+    p_aud.add_argument(
+        "files",
+        nargs="*",
+        help="One or more paths (.md, .tex, .bib, .bbl, .ris, .nbib, .enw, .txt) or '-' for stdin.",
+    )
     p_aud.add_argument("--text", help="Direct text string to audit.")
     p_aud.add_argument("--strict", action="store_true", help="Exit with code 1 if any unverified citation is found.")
     p_aud.add_argument(
         "--fail-on-network-error",
         action="store_true",
         help="With --strict, also exit 1 if upstream registries were unreachable (REGISTRY_UNAVAILABLE).",
+    )
+    p_aud.add_argument(
+        "--github-summary",
+        action="store_true",
+        help="Append a Markdown audit report to $GITHUB_STEP_SUMMARY when running in GitHub Actions.",
     )
     p_aud.add_argument("--json", action="store_true", help="Output raw JSON.")
 
@@ -154,6 +205,10 @@ def main(argv: list[str] | None = None) -> int:
     # 5. bibtex
     p_bib = sub.add_parser("bibtex", help="Generate verified BibTeX entries for one or more DOIs/PMIDs/arXiv IDs.")
     p_bib.add_argument("identifiers", nargs="+", help="One or more DOIs, PMIDs, or arXiv IDs.")
+
+    # 5b. ris
+    p_ris = sub.add_parser("ris", help="Generate verified RIS (.ris) entries for Zotero/EndNote/Mendeley.")
+    p_ris.add_argument("identifiers", nargs="+", help="One or more DOIs, PMIDs, or arXiv IDs.")
 
     # 6. retraction
     p_ret = sub.add_parser("retraction", help="Check if a DOI has been retracted in Crossref or OpenAlex.")
@@ -186,11 +241,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "audit":
         if args.text:
             content = args.text
-        elif args.file and args.file != "-":
-            content = Path(args.file).read_text(encoding="utf-8", errors="replace")
+        elif args.files and args.files != ["-"]:
+            chunks: list[str] = []
+            for fp in args.files:
+                if fp == "-":
+                    chunks.append(sys.stdin.read())
+                else:
+                    path_obj = Path(fp)
+                    raw_txt = path_obj.read_text(encoding="utf-8-sig", errors="replace")
+                    if path_obj.suffix.lower() in {".tex", ".bbl"}:
+                        raw_txt = strip_latex_comments(raw_txt)
+                    chunks.append(raw_txt)
+            content = "\n\n".join(chunks)
         else:
             content = sys.stdin.read()
         report = audit_text(content)
+        if args.github_summary:
+            summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+            md_summary = _format_github_step_summary(report)
+            if summary_path:
+                with open(summary_path, "a", encoding="utf-8") as sf:
+                    sf.write(md_summary + "\n")
         if args.json:
             print(json.dumps(report, indent=2, ensure_ascii=False))
         else:
@@ -219,6 +290,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "bibtex":
         res = generate_bibtex(args.identifiers)
         print(res["bibtex"])
+        return 0 if not res["failed"] else 1
+
+    if args.command == "ris":
+        res = generate_ris(args.identifiers)
+        print(res["ris"])
         return 0 if not res["failed"] else 1
 
     if args.command == "retraction":

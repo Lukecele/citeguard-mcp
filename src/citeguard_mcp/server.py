@@ -32,7 +32,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "Detects fabricated identifiers (HTTP 404 in all registries), chimera metadata mismatches (where a real DOI is "
             "paired with an incorrect or hallucinated title, author surname, or publication year), and retracted papers. "
             "Returns a JSON object with `verified` (bool), `verdict` ('VERIFIED', 'CHIMERA_MISMATCH', 'RETRACTED', or "
-            "'FABRICATED_OR_UNRESOLVED'), `registry`, canonical `record` metadata, `checks`, `issues`, `bibtex`, and `apa`. "
+            "'FABRICATED_OR_UNRESOLVED'), `registry`, canonical `record` metadata, `checks`, `issues`, `bibtex`, `ris`, and `apa`. "
             "When to use: use `verify_citation` to validate a single reference and its claimed title/author/year. "
             "Use `audit_document_citations` instead to scan a full document containing multiple citations; use "
             "`check_retraction` for a fast retraction-only check on a known DOI; use `search_verified_literature` "
@@ -79,10 +79,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "audit_document_citations",
-        "title": "Audit All Citations in a Document (Markdown, LaTeX, BibTeX)",
+        "title": "Audit All Citations in a Document (Markdown, LaTeX, BibTeX/BibLaTeX, RIS, NBIB)",
         "description": (
             "Read-only, idempotent bulk citation auditor that extracts all inline DOIs, PubMed PMIDs, arXiv IDs, "
-            "and BibTeX `@article{...}` entries from a Markdown, LaTeX, BibTeX, or draft text block and verifies each "
+            "BibTeX/BibLaTeX `@article{...}` entries, `natbib`/`biblatex` keys (`\\parencite`, `\\textcite`, `\\autocite`, `\\cites`), "
+            "Zotero/EndNote RIS (`.ris`), PubMed MEDLINE (`.nbib`), and EndNote (`.enw`) blocks and verifies each "
             "concurrently (up to 6 parallel workers) against Crossref, DataCite, PubMed, OpenAlex, and arXiv. "
             "Returns a JSON report containing `total_citations`, `verified_count`, `chimera_count` (real identifier paired "
             "with mismatched BibTeX title/author/year), `fabricated_count` (unresolvable identifiers), `retracted_count`, "

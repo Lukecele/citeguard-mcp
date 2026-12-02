@@ -603,3 +603,108 @@ Inline chimera (Einstein, 2025) https://doi.org/10.1038/nature14539
         assert cli_main(["retraction", "10.9999/none", "--json"]) == 2
 
 
+def test_v020_biblatex_multicite_nocite_star_and_biblatex_date_eprint():
+    tex_and_bib = r"""
+    \documentclass{article}
+    \addbibresource{refs.bib}
+    \begin{document}
+    \nocite{*}
+    As shown in \parencite[see][p.~12]{alphafold2021} and \textcite{ghost_parencite},
+    plus \citealp{pmid_biblatex} and \parencites(See)()[p.~4]{alphafold2021}[cf.][]{ghost_multicite}.
+    \end{document}
+
+    @online{alphafold2021,
+      author = {Jumper, John and Evans, Richard},
+      title = {Highly accurate protein structure prediction with AlphaFold},
+      date = {2025-07-15},
+      doi = {10.1038/s41586-021-03819-2}
+    }
+    @article{pmid_biblatex,
+      author = {Jumper, John},
+      title = {Highly accurate protein structure prediction with AlphaFold},
+      date = {2021},
+      eprint = {34265844},
+      eprinttype = {pubmed}
+    }
+    """
+    items = {i["identifier"]: i for i in _extract_citations_from_text(tex_and_bib)}
+    assert "MISSING_BIBTEX_KEY:*" not in items
+    assert "MISSING_BIBTEX_KEY:ghost_parencite" in items
+    assert "MISSING_BIBTEX_KEY:ghost_multicite" in items
+    assert items["10.1038/s41586-021-03819-2"]["claimed_year"] == 2025
+    assert items["PMID:34265844"]["claimed_year"] == 2021
+
+
+def test_v020_ris_nbib_enw_extraction_and_multifile_cli_github_summary(tmp_path, monkeypatch):
+    from citeguard_mcp.cli import main as cli_main
+    ris_block = """TY  - JOUR
+TI  - Highly accurate protein structure
+      prediction with AlphaFold
+AU  - Jumper, John
+AU  - Evans, Richard
+PY  - 2021/07/15/
+JO  - Nature
+DO  - 10.1038/s41586-021-03819-2
+UR  - https://doi.org/10.1038/s41586-021-03819-2
+ER  - 
+"""
+    nbib_block = """PMID- 34265844
+OWN - NLM
+TI  - Highly accurate protein structure prediction
+      with AlphaFold.
+FAU - Jumper, John
+DP  - 2021 Aug
+LID - 10.1109/CVPR.2016.90 [doi]
+"""
+    enw_block = """%0 Journal Article
+%T Attention Is All You Need
+%A Vaswani, Ashish
+%D 2017
+%U https://arxiv.org/abs/1706.03762
+"""
+    combined = f"{ris_block}\n{nbib_block}\n{enw_block}"
+    extracted = _extract_citations_from_text(combined)
+    # Must extract exactly 3 structured entries with zero duplicate inline DOI/PMID/arXiv hits
+    assert len(extracted) == 3
+    by_id = {e["identifier"]: e for e in extracted}
+    assert by_id["10.1038/s41586-021-03819-2"]["claimed_author"] == "Jumper"
+    assert by_id["10.1038/s41586-021-03819-2"]["claimed_year"] == 2021
+    assert "AlphaFold" in (by_id["10.1038/s41586-021-03819-2"]["claimed_title"] or "")
+    assert by_id["10.1109/CVPR.2016.90"]["claimed_author"] == "Jumper"
+    assert by_id["arXiv:1706.03762"]["claimed_author"] == "Vaswani"
+
+    # Multi-file CLI audit (main.tex + refs.bib) + GitHub Step Summary + ris subcommand
+    tex_file = tmp_path / "main.tex"
+    bib_file = tmp_path / "refs.bib"
+    summary_md = tmp_path / "step_summary.md"
+    tex_file.write_text(
+        "\\documentclass{article}\\begin{document}\n"
+        "% \\parencite{commented_out_key}\n"
+        "Valid \\parencite{af2021} and missing \\textcite{missing2026}.\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+    bib_file.write_text(
+        "@article{af2021,\n"
+        "  author = {Jumper, John},\n"
+        "  title = {Highly accurate protein structure prediction with AlphaFold},\n"
+        "  date = {2021-07-15},\n"
+        "  doi = {10.1038/s41586-021-03819-2}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_md))
+    with patch("citeguard_mcp.verifier._http_get_json", return_value=None), patch(
+        "citeguard_mcp.verifier._lookup_crossref_doi", return_value=MOCK_ALPHAFOLD_RECORD
+    ):
+        rc = cli_main(["audit", str(tex_file), str(bib_file), "--strict", "--github-summary", "--json"])
+        ris_rc = cli_main(["ris", "10.1038/s41586-021-03819-2"])
+    assert rc == 1  # strict fails due to missing2026
+    assert ris_rc == 0
+    md_out = summary_md.read_text(encoding="utf-8")
+    assert "CiteGuard Citation Audit" in md_out
+    assert "missing2026" in md_out
+    assert "commented_out_key" not in md_out
+
+
+

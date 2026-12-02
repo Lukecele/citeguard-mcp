@@ -15,7 +15,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-USER_AGENT = "CiteGuard-MCP/0.1.9 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
+USER_AGENT = "CiteGuard-MCP/0.2.0 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
 DEFAULT_TIMEOUT = 10
 RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 TITLE_SIMILARITY_THRESHOLD = 0.55
@@ -37,7 +37,26 @@ _BIBITEM_RE = re.compile(
     r"\\bibitem(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}([\s\S]*?)(?=\\bibitem|\\end\{thebibliography\}|$)",
     re.IGNORECASE,
 )
-_TEX_CITE_CMD_RE = re.compile(r"\\(?:no)?cite[tp]?\*?(?:\[[^\]]*\])*\{([^}]+)\}")
+_LATEX_SINGLE_CITE_NAMES = (
+    r"(?:no)?cite(?:[tp]|alp|alt|author\*?|fullauthor|year(?:par)?|date|title|url)?"
+    r"|parencite|textcite|autocite|footcite(?:text)?|fullcite|footfullcite"
+    r"|supercite|smartcite|[pf]?notecite"
+)
+_LATEX_MULTI_CITE_NAMES = (
+    r"cites|parencites|textcites|autocites|footcites|footcitetexts|supercites|smartcites"
+)
+_TEX_CITE_CMD_RE = re.compile(
+    rf"\\(?:{_LATEX_SINGLE_CITE_NAMES})\*?(?:\s*\[[^\]]*\])*\s*\{{([^}}]+)\}}",
+    re.IGNORECASE,
+)
+_TEX_MULTICITE_CMD_RE = re.compile(
+    rf"\\(?:{_LATEX_MULTI_CITE_NAMES})\*?(?:\s*\([^)]*\)){{0,2}}((?:\s*(?:\[[^\]]*\]\s*)*\{{[^}}]+\}})+)",
+    re.IGNORECASE,
+)
+_LATEX_DOC_MARKER_RE = re.compile(
+    rf"\\(?:documentclass|begin\{{(?:document|thebibliography)\}}|(?:sub)*section\*?\{{|addbibresource\{{|bibliography\{{|bibitem\b|(?:{_LATEX_SINGLE_CITE_NAMES}|{_LATEX_MULTI_CITE_NAMES})\*?(?:\s*[\[\(]|\s*\{{))",
+    re.IGNORECASE,
+)
 _REF_HEADING_RE = re.compile(
     r"^\s*(?:#+\s*|\\(?:sub)*section\*?\{|\\chapter\*?\{)?(?:\d+\.?\s+)?(?:(?:supplementary|additional)\s+)?(?:references(?:\s+and\s+notes)?|bibliography|works\s+cited|literature\s+cited)\s*\}?\s*$",
     re.IGNORECASE | re.MULTILINE,
@@ -282,6 +301,32 @@ def _format_apa(record: dict[str, Any]) -> str:
     tail = f" https://doi.org/{doi}" if doi else (f" {record.get('url')}" if record.get("url") else "")
     j_part = f" {journal}." if journal else ""
     return f"{auth_txt} ({year}). {title}.{j_part}{tail}".strip()
+
+
+def _format_ris(record: dict[str, Any]) -> str:
+    """Format a verified scholarly record as Zotero/EndNote/Mendeley-compatible RIS."""
+    lines = ["TY  - JOUR"]
+    title = (record.get("title") or "Untitled").strip()
+    lines.append(f"TI  - {title}")
+    for auth in record.get("authors") or ["Unknown"]:
+        clean_a = str(auth).strip()
+        if clean_a:
+            lines.append(f"AU  - {clean_a}")
+    if record.get("year"):
+        lines.append(f"PY  - {record['year']}")
+    if record.get("journal"):
+        lines.append(f"JO  - {record['journal']}")
+    if record.get("doi"):
+        lines.append(f"DO  - {record['doi']}")
+        lines.append(f"UR  - https://doi.org/{record['doi']}")
+    elif record.get("url"):
+        lines.append(f"UR  - {record['url']}")
+    if record.get("pmid"):
+        lines.append(f"AN  - PMID:{record['pmid']}")
+    elif record.get("arxiv_id"):
+        lines.append(f"AN  - arXiv:{record['arxiv_id']}")
+    lines.append("ER  - ")
+    return "\n".join(lines)
 
 
 def _lookup_crossref_doi(doi: str) -> dict[str, Any] | None:
@@ -796,6 +841,7 @@ def verify_citation(
         "checks": checks,
         "issues": issues,
         "bibtex": _format_bibtex(record),
+        "ris": _format_ris(record),
         "apa": _format_apa(record),
     }
 
@@ -1030,12 +1076,15 @@ def _split_authors_and_title(
     return author, title_cand, explicit_year, tail_text
 
 
-def _mask_bibtex_and_thebibliography(text: str) -> str:
-    """Replace @bib blocks and LaTeX thebibliography blocks with spaces to avoid double-scanning."""
+def _mask_bibtex_and_thebibliography(
+    text: str,
+    extra_spans: list[tuple[int, int]] | None = None,
+) -> str:
+    """Replace @bib blocks, thebibliography, and structured RIS/NBIB/ENW blocks with spaces to avoid double-scanning."""
     chars = list(text)
 
     def _blank(start: int, end: int) -> None:
-        for i in range(start, min(end, len(chars))):
+        for i in range(max(0, start), min(end, len(chars))):
             if chars[i] != "\n":
                 chars[i] = " "
 
@@ -1066,6 +1115,9 @@ def _mask_bibtex_and_thebibliography(text: str) -> str:
 
     for m in re.finditer(r"\\begin\{thebibliography\}[\s\S]*?\\end\{thebibliography\}", text, re.IGNORECASE):
         _blank(m.start(), m.end())
+
+    for s, e in extra_spans or []:
+        _blank(s, e)
 
     return "".join(chars)
 
@@ -1413,11 +1465,16 @@ def extract_bibtex_entries(
 
         raw_doi = _extract_bibtex_field(raw_body, "doi")
         raw_eprint = _extract_bibtex_field(raw_body, "eprint")
+        raw_eprinttype = (
+            _extract_bibtex_field(raw_body, "eprinttype")
+            or _extract_bibtex_field(raw_body, "archiveprefix")
+            or ""
+        ).strip().lower()
         raw_pmid = _extract_bibtex_field(raw_body, "pmid")
         raw_url = _extract_bibtex_field(raw_body, "url") or _extract_bibtex_field(raw_body, "howpublished") or ""
-        raw_title = _extract_bibtex_field(raw_body, "title")
-        raw_author = _extract_bibtex_field(raw_body, "author")
-        raw_year = _extract_bibtex_field(raw_body, "year")
+        raw_title = _extract_bibtex_field(raw_body, "title") or _extract_bibtex_field(raw_body, "booktitle")
+        raw_author = _extract_bibtex_field(raw_body, "author") or _extract_bibtex_field(raw_body, "editor")
+        raw_year = _extract_bibtex_field(raw_body, "year") or _extract_bibtex_field(raw_body, "date")
 
         cleaned_title = (
             " ".join(re.sub(r"[{}]", "", _clean_latex_markup(raw_title)).split()).strip()
@@ -1439,8 +1496,13 @@ def extract_bibtex_entries(
         elif raw_pmid and re.search(r"\d{4,9}", raw_pmid):
             pm = re.search(r"(\d{4,9})", raw_pmid)
             ident = f"PMID:{pm.group(1)}" if pm else None
+        elif raw_eprint and raw_eprinttype in {"pubmed", "pmid"} and re.search(r"\b\d{4,9}\b", raw_eprint):
+            pm = re.search(r"\b(\d{4,9})\b", raw_eprint)
+            ident = f"PMID:{pm.group(1)}" if pm else None
         elif raw_eprint and re.match(rf"^{_ARXIV_ID_CORE}$", raw_eprint.strip(), re.IGNORECASE):
             ident = f"arXiv:{raw_eprint.strip()}"
+        elif raw_eprint and DOI_REGEX.search(raw_eprint):
+            ident = _clean_doi(DOI_REGEX.search(raw_eprint).group(1))  # type: ignore[union-attr]
         elif raw_url:
             clean_u = _clean_latex_markup(raw_url)
             u_doi = DOI_REGEX.search(clean_u)
@@ -1470,6 +1532,305 @@ def extract_bibtex_entries(
     return entries, bib_keys
 
 
+def extract_latex_cite_keys(tex_text: str) -> list[tuple[str, str]]:
+    """Extract (cite_key, raw_command_snippet) across standard LaTeX, natbib, and biblatex single/multicite commands."""
+    found: list[tuple[str, str]] = []
+    for cm in _TEX_CITE_CMD_RE.finditer(tex_text):
+        snippet = cm.group(0)
+        for raw_key in cm.group(1).split(","):
+            k = raw_key.strip()
+            if k and k != "*":
+                found.append((k, snippet))
+    for mm in _TEX_MULTICITE_CMD_RE.finditer(tex_text):
+        snippet = mm.group(0)
+        for brace_m in re.finditer(r"\{([^}]+)\}", mm.group(1)):
+            for raw_key in brace_m.group(1).split(","):
+                k = raw_key.strip()
+                if k and k != "*":
+                    found.append((k, snippet))
+    return found
+
+
+def _resolve_structured_identifier(
+    *,
+    doi_candidates: list[str],
+    id_candidates: list[str],
+    title: str | None,
+    year: int | None,
+    db_hint: str = "",
+) -> str | None:
+    for dc in doi_candidates:
+        if not dc:
+            continue
+        dm = DOI_REGEX.search(dc)
+        if dm:
+            return _clean_doi(dm.group(1))
+    for ic in id_candidates:
+        if not ic:
+            continue
+        dm = DOI_REGEX.search(ic)
+        if dm:
+            return _clean_doi(dm.group(1))
+        pm = PMID_REGEX.search(ic)
+        if pm:
+            return f"PMID:{pm.group(1)}"
+        ax = ARXIV_REGEX.search(ic) or _CORR_ARXIV_RE.search(ic)
+        if ax:
+            return f"arXiv:{ax.group(1)}"
+        stripped = ic.strip()
+        if re.match(rf"^{_ARXIV_ID_CORE}$", stripped, re.IGNORECASE):
+            return f"arXiv:{stripped}"
+        if stripped.isdigit() and 5 <= len(stripped) <= 9 and any(
+            h in db_hint.lower() for h in ("pubmed", "medline", "ncbi", "nlm")
+        ):
+            return f"PMID:{stripped}"
+    if title and len(title) >= 10:
+        return f"{title} ({year})" if year else title
+    return None
+
+
+def extract_ris_entries(
+    text: str,
+    *,
+    include_raw_context: bool = False,
+) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
+    """Parse RIS (.ris) bibliography blocks exported by Zotero, Mendeley, EndNote, Scopus, or Web of Science."""
+    entries: list[dict[str, Any]] = []
+    spans: list[tuple[int, int]] = []
+    block_re = re.compile(
+        r"(?m)^TY\s{1,3}-\s*[A-Z0-9]{2,12}[ \t]*\n[\s\S]*?(?:^ER\s{1,3}-[^\n]*|(?=^TY\s{1,3}-\s*[A-Z0-9]{2,12}[ \t]*$)|\Z)"
+    )
+    tag_re = re.compile(r"^([A-Z][A-Z0-9])\s{1,3}-\s?(.*)$")
+
+    for idx, bm in enumerate(block_re.finditer(text), start=1):
+        block = bm.group(0)
+        fields: dict[str, list[str]] = {}
+        last_tag: str | None = None
+        for raw_line in block.split("\n"):
+            tm = tag_re.match(raw_line)
+            if tm:
+                tag = tm.group(1)
+                val = tm.group(2).strip()
+                if tag == "ER":
+                    break
+                fields.setdefault(tag, []).append(val)
+                last_tag = tag
+            elif last_tag and raw_line.strip():
+                fields[last_tag][-1] = f"{fields[last_tag][-1]} {raw_line.strip()}".strip()
+
+        if not (fields.keys() & {"TI", "T1", "CT", "BT", "DO", "AU", "A1", "UR", "AN"}):
+            continue
+        spans.append((bm.start(), bm.end()))
+
+        raw_title = next(
+            (fields[t][0] for t in ("TI", "T1", "CT", "BT") if fields.get(t) and fields[t][0]),
+            None,
+        )
+        cleaned_title = " ".join(raw_title.split()).strip() if raw_title else None
+
+        raw_auth = next(
+            (fields[t][0] for t in ("AU", "A1", "A2") if fields.get(t) and fields[t][0]),
+            None,
+        )
+        claimed_author = (_extract_first_author_surname(raw_auth) or raw_auth) if raw_auth else None
+
+        year_val: int | None = None
+        for yt in ("PY", "Y1", "DA"):
+            for yv in fields.get(yt, []):
+                ym = re.search(r"\b((?:19|20)\d{2})\b", yv)
+                if ym:
+                    year_val = int(ym.group(1))
+                    break
+            if year_val:
+                break
+
+        db_hint = " ".join(fields.get("DB", []) + fields.get("DP", []))
+        ident = _resolve_structured_identifier(
+            doi_candidates=fields.get("DO", []) + fields.get("M3", []),
+            id_candidates=fields.get("AN", []) + fields.get("UR", []) + fields.get("L2", []) + fields.get("N1", []) + fields.get("ID", []),
+            title=cleaned_title,
+            year=year_val,
+            db_hint=db_hint,
+        )
+        if not ident:
+            continue
+        rec_id = (fields.get("ID") or [f"#{idx}"])[0][:28]
+        item: dict[str, Any] = {
+            "source_label": f"RIS {rec_id}",
+            "identifier": ident,
+            "claimed_title": cleaned_title,
+            "claimed_author": claimed_author,
+            "claimed_year": year_val,
+        }
+        if include_raw_context:
+            item["raw_context"] = " ".join(block.split())[:240]
+        entries.append(item)
+    return entries, spans
+
+
+def extract_nbib_entries(
+    text: str,
+    *,
+    include_raw_context: bool = False,
+) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
+    """Parse PubMed/MEDLINE (.nbib) citation blocks exported from NCBI PubMed."""
+    if not re.search(r"(?m)^PMID-\s*\d{4,9}\b", text):
+        return [], []
+    entries: list[dict[str, Any]] = []
+    spans: list[tuple[int, int]] = []
+    tag_re = re.compile(r"^([A-Z]{2,4})\s*-\s?(.*)$")
+    medline_block_re = re.compile(r"(?m)(?:^(?:[A-Z]{2,4}\s*-\s?.*|\s{2,}\S.*)(?:\n|$))+")
+
+    def _emit_record(lines: list[str], start_pos: int, end_pos: int) -> None:
+        fields: dict[str, list[str]] = {}
+        last_tag: str | None = None
+        for raw_line in lines:
+            tm = tag_re.match(raw_line)
+            if tm:
+                tag = tm.group(1)
+                fields.setdefault(tag, []).append(tm.group(2).strip())
+                last_tag = tag
+            elif last_tag and raw_line.startswith("  ") and raw_line.strip():
+                fields[last_tag][-1] = f"{fields[last_tag][-1]} {raw_line.strip()}".strip()
+
+        pmid_vals = fields.get("PMID", [])
+        if not pmid_vals:
+            return
+        spans.append((start_pos, end_pos))
+        pmid_digits = re.sub(r"\D", "", pmid_vals[0])
+
+        raw_title = next((fields[t][0] for t in ("TI", "BTI") if fields.get(t) and fields[t][0]), None)
+        cleaned_title = " ".join(raw_title.split()).strip(" .[]") if raw_title else None
+
+        raw_auth = next((fields[t][0] for t in ("FAU", "AU") if fields.get(t) and fields[t][0]), None)
+        claimed_author = (_extract_first_author_surname(raw_auth) or raw_auth) if raw_auth else None
+
+        year_val: int | None = None
+        for dv in fields.get("DP", []) + fields.get("DEP", []):
+            ym = re.search(r"\b((?:19|20)\d{2})\b", dv)
+            if ym:
+                year_val = int(ym.group(1))
+                break
+
+        doi_cands = [
+            v for v in (fields.get("LID", []) + fields.get("AID", [])) if "[doi]" in v.lower() or DOI_REGEX.search(v)
+        ]
+        ident = _resolve_structured_identifier(
+            doi_candidates=doi_cands,
+            id_candidates=[f"PMID:{pmid_digits}"] if pmid_digits else [],
+            title=cleaned_title,
+            year=year_val,
+            db_hint="pubmed",
+        )
+        if not ident:
+            return
+        block_str = "\n".join(lines)
+        item: dict[str, Any] = {
+            "source_label": f"PubMed NBIB PMID:{pmid_digits or '?'}",
+            "identifier": ident,
+            "claimed_title": cleaned_title,
+            "claimed_author": claimed_author,
+            "claimed_year": year_val,
+        }
+        if include_raw_context:
+            item["raw_context"] = " ".join(block_str.split())[:240]
+        entries.append(item)
+
+    for bm in medline_block_re.finditer(text):
+        block = bm.group(0)
+        if not re.search(r"(?m)^PMID-\s*\d{4,9}\b", block):
+            continue
+        cur_lines: list[str] = []
+        cur_start = bm.start()
+        offset = bm.start()
+        seen_pmid = False
+        for raw_line in block.splitlines(keepends=True):
+            stripped_nl = raw_line.rstrip("\r\n")
+            is_pmid_line = bool(re.match(r"^PMID-\s*\d{4,9}\b", stripped_nl))
+            if is_pmid_line and seen_pmid and cur_lines:
+                _emit_record(cur_lines, cur_start, offset)
+                cur_lines = []
+                cur_start = offset
+                seen_pmid = False
+            if is_pmid_line:
+                seen_pmid = True
+            cur_lines.append(stripped_nl)
+            offset += len(raw_line)
+        if cur_lines and seen_pmid:
+            _emit_record(cur_lines, cur_start, bm.end())
+
+    return entries, spans
+
+
+def extract_enw_entries(
+    text: str,
+    *,
+    include_raw_context: bool = False,
+) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
+    """Parse EndNote Tagged (.enw) blocks exported by EndNote or Google Scholar."""
+    if not re.search(r"(?m)^%0\s+[A-Z]", text):
+        return [], []
+    entries: list[dict[str, Any]] = []
+    spans: list[tuple[int, int]] = []
+    block_re = re.compile(r"(?m)^%0\s+[A-Z][^\n]*\n(?:%[A-Z0-9~!@#$^&*()+=]\s+[^\n]*\n?)+")
+    tag_re = re.compile(r"^%([A-Z0-9])\s+(.*)$")
+
+    for idx, bm in enumerate(block_re.finditer(text), start=1):
+        block = bm.group(0)
+        fields: dict[str, list[str]] = {}
+        for raw_line in block.split("\n"):
+            tm = tag_re.match(raw_line.strip())
+            if tm:
+                fields.setdefault(tm.group(1), []).append(tm.group(2).strip())
+        if not (fields.keys() & {"T", "R", "M", "U"}):
+            continue
+        spans.append((bm.start(), bm.end()))
+        raw_title = (fields.get("T") or [None])[0]
+        cleaned_title = " ".join(raw_title.split()).strip() if raw_title else None
+        raw_auth = (fields.get("A") or [None])[0]
+        claimed_author = (_extract_first_author_surname(raw_auth) or raw_auth) if raw_auth else None
+        year_val: int | None = None
+        for dv in fields.get("D", []) + fields.get("8", []):
+            ym = re.search(r"\b((?:19|20)\d{2})\b", dv)
+            if ym:
+                year_val = int(ym.group(1))
+                break
+        ident = _resolve_structured_identifier(
+            doi_candidates=fields.get("R", []),
+            id_candidates=fields.get("M", []) + fields.get("U", []),
+            title=cleaned_title,
+            year=year_val,
+        )
+        if not ident:
+            continue
+        item: dict[str, Any] = {
+            "source_label": f"EndNote #{idx}",
+            "identifier": ident,
+            "claimed_title": cleaned_title,
+            "claimed_author": claimed_author,
+            "claimed_year": year_val,
+        }
+        if include_raw_context:
+            item["raw_context"] = " ".join(block.split())[:240]
+        entries.append(item)
+    return entries, spans
+
+
+def extract_structured_manager_entries(
+    text: str,
+    *,
+    include_raw_context: bool = False,
+) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
+    """Extract all RIS (.ris), PubMed (.nbib), and EndNote (.enw) structured blocks and their character spans."""
+    all_entries: list[dict[str, Any]] = []
+    all_spans: list[tuple[int, int]] = []
+    for extractor_fn in (extract_ris_entries, extract_nbib_entries, extract_enw_entries):
+        ents, sp = extractor_fn(text, include_raw_context=include_raw_context)
+        all_entries.extend(ents)
+        all_spans.extend(sp)
+    return all_entries, all_spans
+
+
 def is_span_covered(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
     return any(s <= start and end <= e for s, e in spans)
 
@@ -1490,12 +1851,7 @@ def is_same_line_dual_id_alias(text: str, start: int, end: int, prior_id_spans: 
 
 
 def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
-    is_latex = bool(
-        re.search(
-            r"\\(?:documentclass|begin\{(?:document|thebibliography)\}|(?:sub)*section\*?\{|(?:no)?cite[tp]?\*?(?:\[[^\]]*\])*\{|bibitem\b)",
-            text,
-        )
-    )
+    is_latex = bool(_LATEX_DOC_MARKER_RE.search(text))
     work_text = strip_latex_comments(text) if is_latex else text
 
     extracted: list[dict[str, Any]] = []
@@ -1509,9 +1865,14 @@ def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
             return True
         return False
 
-    # 1. Balanced-brace BibTeX entries
+    # 1. Balanced-brace BibTeX / BibLaTeX entries
     bib_entries, bib_keys = extract_bibtex_entries(work_text, include_raw_context=False, fallback_to_key=True)
     for entry in bib_entries:
+        _add(entry)
+
+    # 1b. Structured RIS (.ris), PubMed MEDLINE (.nbib), and EndNote (.enw) records
+    mgr_entries, mgr_spans = extract_structured_manager_entries(work_text, include_raw_context=False)
+    for entry in mgr_entries:
         _add(entry)
 
     # 2. LaTeX \bibitem{key} entries
@@ -1526,19 +1887,17 @@ def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
     known_tex_keys = bib_keys | bibitem_keys
     if known_tex_keys:
         tex_no_comments = work_text if is_latex else strip_latex_comments(work_text)
-        for cm in _TEX_CITE_CMD_RE.finditer(tex_no_comments):
-            for raw_key in cm.group(1).split(","):
-                k = raw_key.strip()
-                if k and k.lower() not in known_tex_keys:
-                    _add({
-                        "source_label": f"Orphan LaTeX \\cite{{{k}}}",
-                        "identifier": f"MISSING_BIBTEX_KEY:{k}",
-                        "claimed_title": None,
-                        "claimed_author": None,
-                        "claimed_year": None,
-                    })
+        for k, _ in extract_latex_cite_keys(tex_no_comments):
+            if k.lower() not in known_tex_keys:
+                _add({
+                    "source_label": f"Orphan LaTeX \\cite{{{k}}}",
+                    "identifier": f"MISSING_BIBTEX_KEY:{k}",
+                    "claimed_title": None,
+                    "claimed_author": None,
+                    "claimed_year": None,
+                })
 
-    scan_text = _clean_latex_markup(_mask_bibtex_and_thebibliography(work_text))
+    scan_text = _clean_latex_markup(_mask_bibtex_and_thebibliography(work_text, extra_spans=mgr_spans))
     covered_spans: list[tuple[int, int]] = []
 
     # 3. References / Bibliography section items (supports multiple chapter/supplementary sections)
@@ -1903,4 +2262,21 @@ def generate_bibtex(identifiers: list[str]) -> dict[str, Any]:
         "resolved_count": len(entries),
         "failed": failed,
         "bibtex": "\n\n".join(entries),
+    }
+
+
+def generate_ris(identifiers: list[str]) -> dict[str, Any]:
+    """Resolve a list of DOIs, PMIDs, or arXiv IDs into Zotero/EndNote-ready RIS entries."""
+    entries: list[str] = []
+    failed: list[str] = []
+    for ident in identifiers:
+        res = verify_citation(ident)
+        if res.get("ris"):
+            entries.append(res["ris"])
+        else:
+            failed.append(ident)
+    return {
+        "resolved_count": len(entries),
+        "failed": failed,
+        "ris": "\n\n".join(entries),
     }

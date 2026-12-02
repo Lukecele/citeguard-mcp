@@ -68,7 +68,7 @@ claude mcp add citeguard -- uvx citeguard-mcp serve
   "mcpServers": {
     "citeguard": {
       "command": "docker",
-      "args": ["run", "-i", "--rm", "ghcr.io/lukecele/citeguard-mcp:0.1.9"]
+      "args": ["run", "-i", "--rm", "ghcr.io/lukecele/citeguard-mcp:0.2.0"]
     }
   }
 }
@@ -80,9 +80,10 @@ claude mcp add citeguard -- uvx citeguard-mcp serve
 # Install via pip / pipx / uv (or run zero-install with: uvx citeguard-mcp --help)
 pip install citeguard-mcp
 
-# 1. Audit an entire Markdown manuscript, LaTeX file, or BibTeX bibliography
+# 1. Audit Markdown, LaTeX + BibTeX/BibLaTeX (catching orphan \parencite/\cite keys), Zotero .ris, or PubMed .nbib
 citeguard audit manuscript.md --strict
-citeguard audit references.bib
+citeguard audit main.tex references.bib --strict
+citeguard audit zotero_export.ris pubmed.nbib
 
 # 2. Verify a single DOI + detect Chimera title/author/year hallucinations
 citeguard verify "10.1038/s41586-021-03819-2" \
@@ -92,8 +93,9 @@ citeguard verify "10.1038/s41586-021-03819-2" \
 # 3. Search 100% verified literature across OpenAlex, PubMed, Crossref & arXiv
 citeguard search "spatial transcriptomics drug resistance" --limit 5
 
-# 4. Generate clean, deterministic BibTeX from a mix of DOIs, PMIDs, and arXiv IDs
+# 4. Generate clean, deterministic BibTeX or Zotero/EndNote RIS from DOIs, PMIDs, and arXiv IDs
 citeguard bibtex 10.1038/s41586-021-03819-2 PMID:34265844 arXiv:1706.03762
+citeguard ris 10.1038/s41586-021-03819-2 PMID:34265844
 
 # 5. Check if a DOI has been retracted
 citeguard retraction "10.1016/S0140-6736(97)11096-0"
@@ -101,12 +103,12 @@ citeguard retraction "10.1016/S0140-6736(97)11096-0"
 
 ---
 
-## 🌐 CiteGuard Web (`v1.0.0`) vs CLI / MCP (`v0.1.9`)
+## 🌐 CiteGuard Web (`v1.1.0`) vs CLI / MCP (`v0.2.0`)
 
-| Feature | `citeguard-mcp` (Open-Source CLI & MCP) | [**CiteGuard Web**](https://lucacelebrano.me/citeguard/) ([Repo](https://github.com/Lukecele/citeguard-web) · [Release v1.0.0](https://github.com/Lukecele/citeguard-web/releases/tag/v1.0.0)) |
+| Feature | `citeguard-mcp` (Open-Source CLI & MCP) | [**CiteGuard Web**](https://lucacelebrano.me/citeguard/) ([Repo](https://github.com/Lukecele/citeguard-web)) |
 |---|---|---|
-| **Formats** | `.md`, `.txt`, `.bib`, `.tex` (`\bibitem` & `\cite{}`), prose `(Author, Year)` | All CLI formats **+ two-column `.pdf` (DOI wrap & URI links), presentation slides, `.docx` (tables & footnotes), Overleaf `.zip` / `.tex + .bib`** |
-| **Exports** | JSON / Terminal report | Interactive dashboard, **Cleaned `.bib`**, & **Vector PDF Citation Integrity Certificate** |
+| **Formats** | `.md`, `.txt`, `.bib` (BibTeX & BibLaTeX), `.tex` (`natbib` & `biblatex` `\parencite`/`\textcite`/`\cites`), `.ris`, `.nbib` (PubMed), `.enw` (EndNote) | All CLI formats **+ two-column `.pdf` (DOI wrap, URI links & scanned-PDF detection), presentation slides, `.docx` (tables & footnotes), Overleaf `.zip` / `.tex + .bib`** |
+| **Exports** | JSON / Terminal / GitHub Step Summary / `.bib` / `.ris` | Interactive live-progress dashboard, **Clean `.bib`**, **Clean `.ris`**, & **Vector PDF Citation Integrity Certificate** |
 | **Setup** | `uvx citeguard-mcp serve` or `pip install citeguard-mcp` | Zero install — instant browser check (15 refs free) + Stripe Pass (€7) / Pro (€15/mo) |
 
 ---
@@ -125,13 +127,14 @@ citeguard retraction "10.1016/S0140-6736(97)11096-0"
 
 ## 🤖 CI/CD Guardrail for GitHub Pull Requests
 
-Prevent hallucinated or broken DOIs/BibTeX entries from ever being merged into your documentation or papers:
+Prevent hallucinated DOIs, chimera BibTeX/RIS entries, or orphan `\parencite{}`/`\cite{}` keys from ever being merged into your papers or docs (automatically posts a Markdown audit table to the GitHub Actions Step Summary):
 
 ```yaml
 - name: Audit citations with CiteGuard
-  run: |
-    pip install citeguard-mcp
-    citeguard audit paper.md --strict
+  uses: Lukecele/citeguard-mcp@v0.2.0
+  with:
+    files: main.tex references.bib
+    strict: "true"
 ```
 
 ---
