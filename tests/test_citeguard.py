@@ -707,4 +707,40 @@ LID - 10.1109/CVPR.2016.90 [doi]
     assert "commented_out_key" not in md_out
 
 
+def test_v021_crlf_ris_nbib_enw_and_cli_glob_expansion(tmp_path):
+    from citeguard_mcp.cli import main as cli_main
+
+    # 1. Windows CRLF (\r\n) structured records via MCP must parse cleanly without duplicating inline IDs
+    crlf_ris = (
+        "TY  - JOUR\r\n"
+        "TI  - Highly accurate protein structure prediction with AlphaFold\r\n"
+        "AU  - Jumper, John\r\n"
+        "PY  - 2021\r\n"
+        "DO  - 10.1038/s41586-021-03819-2\r\n"
+        "ER  - \r\n"
+    )
+    items = _extract_citations_from_text(crlf_ris)
+    assert len(items) == 1
+    assert items[0]["source_label"] == "RIS #1"
+    assert items[0]["identifier"] == "10.1038/s41586-021-03819-2"
+    assert items[0]["claimed_author"] == "Jumper"
+
+    # 2. CLI expands globs (as passed quoted from action.yml) and exits 1 if glob matches nothing
+    ch_dir = tmp_path / "chapters"
+    ch_dir.mkdir()
+    (ch_dir / "ch1.tex").write_text("\\parencite{af2021}\n", encoding="utf-8")
+    (tmp_path / "refs.bib").write_text(
+        "@article{af2021, author={Jumper, John}, title={Highly accurate protein structure prediction with AlphaFold}, date={2021}, doi={10.1038/s41586-021-03819-2}}\n",
+        encoding="utf-8",
+    )
+    with patch("citeguard_mcp.verifier._http_get_json", return_value=None), patch(
+        "citeguard_mcp.verifier._lookup_crossref_doi", return_value=MOCK_ALPHAFOLD_RECORD
+    ):
+        rc_ok = cli_main(["audit", str(tmp_path / "chapters" / "*.tex"), str(tmp_path / "*.bib"), "--strict", "--json"])
+    assert rc_ok == 0
+
+    rc_missing = cli_main(["audit", str(tmp_path / "nonexistent_*.bib")])
+    assert rc_missing == 1
+
+
 

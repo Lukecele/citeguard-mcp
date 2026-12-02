@@ -15,7 +15,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-USER_AGENT = "CiteGuard-MCP/0.2.0 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
+USER_AGENT = "CiteGuard-MCP/0.2.1 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
 DEFAULT_TIMEOUT = 10
 RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 TITLE_SIMILARITY_THRESHOLD = 0.55
@@ -1595,6 +1595,7 @@ def extract_ris_entries(
     include_raw_context: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
     """Parse RIS (.ris) bibliography blocks exported by Zotero, Mendeley, EndNote, Scopus, or Web of Science."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     entries: list[dict[str, Any]] = []
     spans: list[tuple[int, int]] = []
     block_re = re.compile(
@@ -1674,6 +1675,7 @@ def extract_nbib_entries(
     include_raw_context: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
     """Parse PubMed/MEDLINE (.nbib) citation blocks exported from NCBI PubMed."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     if not re.search(r"(?m)^PMID-\s*\d{4,9}\b", text):
         return [], []
     entries: list[dict[str, Any]] = []
@@ -1768,6 +1770,7 @@ def extract_enw_entries(
     include_raw_context: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
     """Parse EndNote Tagged (.enw) blocks exported by EndNote or Google Scholar."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     if not re.search(r"(?m)^%0\s+[A-Z]", text):
         return [], []
     entries: list[dict[str, Any]] = []
@@ -1851,6 +1854,7 @@ def is_same_line_dual_id_alias(text: str, start: int, end: int, prior_id_spans: 
 
 
 def _extract_citations_from_text(text: str) -> list[dict[str, Any]]:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     is_latex = bool(_LATEX_DOC_MARKER_RE.search(text))
     work_text = strip_latex_comments(text) if is_latex else text
 

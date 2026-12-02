@@ -68,7 +68,7 @@ claude mcp add citeguard -- uvx citeguard-mcp serve
   "mcpServers": {
     "citeguard": {
       "command": "docker",
-      "args": ["run", "-i", "--rm", "ghcr.io/lukecele/citeguard-mcp:0.2.0"]
+      "args": ["run", "-i", "--rm", "ghcr.io/lukecele/citeguard-mcp:0.2.1"]
     }
   }
 }
@@ -103,7 +103,7 @@ citeguard retraction "10.1016/S0140-6736(97)11096-0"
 
 ---
 
-## 🌐 CiteGuard Web (`v1.1.0`) vs CLI / MCP (`v0.2.0`)
+## 🌐 CiteGuard Web (`v1.1.1`) vs CLI / MCP (`v0.2.1`)
 
 | Feature | `citeguard-mcp` (Open-Source CLI & MCP) | [**CiteGuard Web**](https://lucacelebrano.me/citeguard/) ([Repo](https://github.com/Lukecele/citeguard-web)) |
 |---|---|---|
@@ -131,7 +131,7 @@ Prevent hallucinated DOIs, chimera BibTeX/RIS entries, or orphan `\parencite{}`/
 
 ```yaml
 - name: Audit citations with CiteGuard
-  uses: Lukecele/citeguard-mcp@v0.2.0
+  uses: Lukecele/citeguard-mcp@v0.2.1
   with:
     files: main.tex references.bib
     strict: "true"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import sys
@@ -242,8 +243,25 @@ def main(argv: list[str] | None = None) -> int:
         if args.text:
             content = args.text
         elif args.files and args.files != ["-"]:
-            chunks: list[str] = []
+            resolved_inputs: list[str] = []
             for fp in args.files:
+                if fp == "-":
+                    resolved_inputs.append("-")
+                    continue
+                path_obj = Path(fp)
+                if path_obj.exists():
+                    resolved_inputs.append(fp)
+                elif any(ch in fp for ch in ("*", "?", "[")):
+                    matched = sorted(p for p in glob.glob(fp, recursive=True) if Path(p).is_file())
+                    if not matched:
+                        print(f"Error: pattern '{fp}' matched no files.", file=sys.stderr)
+                        return 1
+                    resolved_inputs.extend(matched)
+                else:
+                    print(f"Error: file not found: '{fp}'.", file=sys.stderr)
+                    return 1
+            chunks: list[str] = []
+            for fp in dict.fromkeys(resolved_inputs):
                 if fp == "-":
                     chunks.append(sys.stdin.read())
                 else:
