@@ -1,10 +1,8 @@
 {
   "title": "CiteGuard MCP: Zero-Dependency Model Context Protocol Server and CLI for Scientific Citation Verification, Chimera Hallucination Detection, and Retraction Screening",
-  "description": "<p>Zero-dependency Python Model Context Protocol (MCP) server and command-line interface (CLI) that verifies scientific citations (DOIs, PubMed PMIDs, and arXiv IDs) in real time across Crossref, DataCite (CERN Zenodo), PubMed (NCBI E-utilities), OpenAlex, and arXiv. Detects fabricated identifiers, LLM chimera metadata mismatches (valid DOIs paired with fabricated titles, authors, or years), and formally retracted papers, and generates canonical BibTeX bibliographies.</p>",
+  "description": "<p>Zero-dependency Python Model Context Protocol (MCP) server, reusable GitHub Action, and command-line interface (CLI) that verifies scientific citations (DOIs, PubMed PMIDs, and arXiv IDs) in real time across Crossref, DataCite (CERN Zenodo), PubMed (NCBI E-utilities), OpenAlex, and arXiv. Supports LaTeX/biblatex/natbib, BibTeX (.bib), Zotero/Scopus/Mendeley RIS (.ris), PubMed MEDLINE (.nbib), EndNote (.enw), and Markdown manuscripts; detects fabricated identifiers, LLM chimera metadata mismatches (valid DOIs paired with fabricated titles, authors, or years), and formally retracted papers; and generates canonical BibTeX and RIS bibliographies.</p>",
   "upload_type": "software",
   "license": "MIT",
-  "version": "0.1.6",
-  "publication_date": "2026-11-30",
   "creators": [
     {
       "name": "Celebrano, Luca",
