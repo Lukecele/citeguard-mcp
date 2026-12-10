@@ -12,6 +12,7 @@
 [![bio.tools](https://img.shields.io/badge/bio.tools-citeguard--mcp-0284c7.svg)](https://bio.tools/citeguard-mcp)
 [![Glama MCP Server](https://glama.ai/mcp/servers/Lukecele/citeguard-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Lukecele/citeguard-mcp)
 [![CiteGuard MCP on mcprush](https://mcprush.com/badge/lukecele-citeguard-mcp/score.svg)](https://mcprush.com/to/lukecele-citeguard-mcp?ref=badge)
+[![CiteGuard MCP — listed on Serverdex](https://serverdex.io/brand/badge.svg)](https://serverdex.io/server/io-github-lukecele-citeguard-mcp?utm_source=badge)
 [![Listed in Awesome MCP Servers](https://sagargupta.online/awesome-mcp-servers/badge.svg)](https://github.com/Sagargupta16/awesome-mcp-servers)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MCP Compatible](https://img.shields.io/badge/MCP-JSON--RPC_2.0-00a67e)](https://modelcontextprotocol.io/)
