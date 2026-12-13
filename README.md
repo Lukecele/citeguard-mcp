@@ -8,7 +8,7 @@
 [![CI](https://github.com/Lukecele/citeguard-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Lukecele/citeguard-mcp/actions/workflows/ci.yml)
 [![CiteGuard Web App](https://img.shields.io/badge/Web_App-Try_CiteGuard_Web-10b981?logo=googlechrome&logoColor=white)](https://lucacelebrano.me/citeguard/)
 [![PyPI](https://img.shields.io/pypi/v/citeguard-mcp?logo=pypi&logoColor=white)](https://pypi.org/project/citeguard-mcp/)
-[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24553130-blue.svg)](https://doi.org/10.5281/zenodo.24553130)
+[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24553129-blue.svg)](https://doi.org/10.5281/zenodo.24553129)
 [![bio.tools](https://img.shields.io/badge/bio.tools-citeguard--mcp-0284c7.svg)](https://bio.tools/citeguard-mcp)
 [![Glama MCP Server](https://glama.ai/mcp/servers/Lukecele/citeguard-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Lukecele/citeguard-mcp)
 [![CiteGuard MCP on mcprush](https://mcprush.com/badge/lukecele-citeguard-mcp/score.svg)](https://mcprush.com/to/lukecele-citeguard-mcp?ref=badge)
@@ -26,7 +26,7 @@
 ---
 
 > [!TIP]
-> 🌐 **Prefer a Browser UI (no terminal needed)?** Try **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** to drag-and-drop two-column `.pdf`, presentation slides, `.docx`, `.tex`, Overleaf `.zip`, and `.bib` manuscripts and export clean BibTeX + vector PDF Integrity Certificates. ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))
+> 🌐 **Don't want to install Python, `pymupdf`, or configure an MCP client?** Use **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** directly in your browser — drag-and-drop two-column `.pdf`, presentation slides, `.docx`, `.tex`, Overleaf `.zip`, `.bib`, `.ris`, `.nbib`, or `.enw` manuscripts (**15 references free**, instant results) and export **Clean `.bib`/`.ris`** + **Vector PDF Citation Integrity Certificates**. ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))
 >
 > ⭐ **If CiteGuard saves you from an embarrassing hallucinated citation in a paper, grant, PR, or technical report, please consider starring this repository!**
 
