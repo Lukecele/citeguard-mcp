@@ -26,7 +26,8 @@
 ---
 
 > [!TIP]
-> 🌐 **Don't want to install Python, `pymupdf`, or configure an MCP client?** Use **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** directly in your browser — drag-and-drop two-column `.pdf`, presentation slides, `.docx`, `.tex`, Overleaf `.zip`, `.bib`, `.ris`, `.nbib`, or `.enw` manuscripts (**15 references free**, instant results) and export **Clean `.bib`/`.ris`** + **Vector PDF Citation Integrity Certificates**. ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))
+> 🌐 **Don't want to install Python, `pymupdf`, or configure an MCP client?** Use **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** directly in your browser — drag-and-drop two-column `.pdf`, presentation slides, `.docx`, `.tex`, Overleaf `.zip`, `.bib`, `.ris`, `.nbib`, or `.enw` manuscripts (**15 references/24h free** · one-time packs from **€1.90**) and export **Clean `.bib`/`.ris`** + **Vector PDF Citation Integrity Certificates**.  
+> Direct tools: **[DOI Checker](https://lucacelebrano.me/citeguard/doi-checker/)** · **[BibTeX Verifier](https://lucacelebrano.me/citeguard/bibtex-verifier/)** · **[Retraction Checker](https://lucacelebrano.me/citeguard/retraction-checker/)** ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))
 >
 > ⭐ **If CiteGuard saves you from an embarrassing hallucinated citation in a paper, grant, PR, or technical report, please consider starring this repository!**
 
@@ -110,7 +111,7 @@ citeguard retraction "10.1016/S0140-6736(97)11096-0"
 |---|---|---|
 | **Formats** | `.md`, `.txt`, `.bib` (BibTeX & BibLaTeX), `.tex` (`natbib` & `biblatex` `\parencite`/`\textcite`/`\cites`), `.ris`, `.nbib` (PubMed), `.enw` (EndNote) | All CLI formats **+ two-column `.pdf` (DOI wrap, URI links & scanned-PDF detection), presentation slides, `.docx` (tables & footnotes), Overleaf `.zip` / `.tex + .bib`** |
 | **Exports** | JSON / Terminal / GitHub Step Summary / `.bib` / `.ris` | Interactive live-progress dashboard, **Clean `.bib`**, **Clean `.ris`**, & **Vector PDF Citation Integrity Certificate** |
-| **Setup** | `uvx citeguard-mcp serve` or `pip install citeguard-mcp` | Zero install — instant browser check (15 refs free) + Stripe Pass (€7) / Pro (€15/mo) |
+| **Setup** | `uvx citeguard-mcp serve` or `pip install citeguard-mcp` | Zero install — free (15 refs/24h) · Mini (**€1.90**, 25 refs) · Short (**€3.90**, 40 refs) · Full (**€7**) · Pro (**€15/mo**) |
 
 ---
 
