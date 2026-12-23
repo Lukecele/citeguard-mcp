@@ -421,13 +421,13 @@ def test_v018_bugfix_regressions_author_bibtex_arxiv_dedup_and_search():
         "Intro (Vaswani et al., 2017; arXiv:1706.03762).\n\n"
         "- Einstein et al. (2025) https://doi.org/10.1038/s41586-021-03819-2\n"
         "- Fabricated ref: DOI: 10.9999/hallucinated.2026\n"
-        "- Retracted: PMID: 9500322 / DOI: 10.1016/S0140-6736(97)11096-0\n\n"
+        "- Retracted: PMID: 9500320 / DOI: 10.1016/S0140-6736(97)11096-0\n\n"
         "References\n"
         "1. Pellegrini L, Bonfio C. Brain organoids. Nature Neuroscience. 2020. doi:10.1234/ref.one PMID: 12345678\n"
     )
     d_items = _extract_citations_from_text(dual_text)
     d_ids = [i["identifier"] for i in d_items]
-    assert "PMID:9500322" not in d_ids
+    assert "PMID:9500320" not in d_ids
     assert "PMID:12345678" not in d_ids
     assert len(d_items) == 5
     by_id = {i["identifier"]: i for i in d_items}
