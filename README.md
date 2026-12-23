@@ -27,7 +27,7 @@
 
 > [!TIP]
 > 🌐 **Don't want to install Python, `pymupdf`, or configure an MCP client?** Use **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** directly in your browser — drag-and-drop two-column `.pdf`, presentation slides, `.docx`, `.tex`, Overleaf `.zip`, `.bib`, `.ris`, `.nbib`, or `.enw` manuscripts (**15 references/24h free** · one-time packs from **€1.90**) and export **Clean `.bib`/`.ris`** + **Vector PDF Citation Integrity Certificates**.  
-> Direct tools: **[DOI Checker](https://lucacelebrano.me/citeguard/doi-checker/)** · **[BibTeX Verifier](https://lucacelebrano.me/citeguard/bibtex-verifier/)** · **[Retraction Checker](https://lucacelebrano.me/citeguard/retraction-checker/)** ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))
+> Direct tools: **[DOI Checker](https://lucacelebrano.me/citeguard/doi-checker/)** · **[BibTeX Verifier](https://lucacelebrano.me/citeguard/bibtex-verifier/)** · **[Retraction Checker](https://lucacelebrano.me/citeguard/retraction-checker/)** · **[For Labs & Teams (€39 / €79)](https://lucacelebrano.me/citeguard/for-labs/)** ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))
 >
 > ⭐ **If CiteGuard saves you from an embarrassing hallucinated citation in a paper, grant, PR, or technical report, please consider starring this repository!**
 
