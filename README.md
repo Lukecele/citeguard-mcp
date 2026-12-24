@@ -7,6 +7,7 @@
 
 [![CI](https://github.com/Lukecele/citeguard-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Lukecele/citeguard-mcp/actions/workflows/ci.yml)
 [![CiteGuard Web App](https://img.shields.io/badge/Web_App-Try_CiteGuard_Web-10b981?logo=googlechrome&logoColor=white)](https://lucacelebrano.me/citeguard/)
+[![Run on Apify](https://img.shields.io/badge/Apify_Store-Run_API_%2F_Bulk-00a67e?logo=apify&logoColor=white)](https://apify.com/accessguard-eaa/citeguard-apify)
 [![PyPI](https://img.shields.io/pypi/v/citeguard-mcp?logo=pypi&logoColor=white)](https://pypi.org/project/citeguard-mcp/)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24553129-blue.svg)](https://doi.org/10.5281/zenodo.24553129)
 [![bio.tools](https://img.shields.io/badge/bio.tools-citeguard--mcp-0284c7.svg)](https://bio.tools/citeguard-mcp)
@@ -27,7 +28,8 @@
 
 > [!TIP]
 > 🌐 **Don't want to install Python, `pymupdf`, or configure an MCP client?** Use **[CiteGuard Web](https://lucacelebrano.me/citeguard/)** directly in your browser — drag-and-drop two-column `.pdf`, presentation slides, `.docx`, `.tex`, Overleaf `.zip`, `.bib`, `.ris`, `.nbib`, or `.enw` manuscripts (**15 references/24h free** · one-time packs from **€1.90**) and export **Clean `.bib`/`.ris`** + **Vector PDF Citation Integrity Certificates**.  
-> Direct tools: **[DOI Checker](https://lucacelebrano.me/citeguard/doi-checker/)** · **[BibTeX Verifier](https://lucacelebrano.me/citeguard/bibtex-verifier/)** · **[Retraction Checker](https://lucacelebrano.me/citeguard/retraction-checker/)** · **[For Labs & Teams (€39 / €79)](https://lucacelebrano.me/citeguard/for-labs/)** ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))
+> Direct tools: **[DOI Checker](https://lucacelebrano.me/citeguard/doi-checker/)** · **[BibTeX Verifier](https://lucacelebrano.me/citeguard/bibtex-verifier/)** · **[Retraction Checker](https://lucacelebrano.me/citeguard/retraction-checker/)** · **[For Labs & Teams (€39 / €79)](https://lucacelebrano.me/citeguard/for-labs/)** ([Web SaaS Repo](https://github.com/Lukecele/citeguard-web))  
+> ☁️ **Automation / Bulk API:** **[CiteGuard on Apify Store](https://apify.com/accessguard-eaa/citeguard-apify)** — live examples: **[Verify DOIs & Retractions](https://apify.com/accessguard-eaa/citeguard-apify/examples/verify-dois-fake-citations-retractions)** · **[Audit BibTeX / Markdown](https://apify.com/accessguard-eaa/citeguard-apify/examples/audit-bibtex-markdown-references)**
 >
 > ⭐ **If CiteGuard saves you from an embarrassing hallucinated citation in a paper, grant, PR, or technical report, please consider starring this repository!**
 
