@@ -15,7 +15,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-USER_AGENT = "CiteGuard-MCP/0.2.1 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
+USER_AGENT = "CiteGuard-MCP/0.2.2 (https://github.com/Lukecele/citeguard-mcp; mailto:luca.celebrano1@gmail.com)"
 DEFAULT_TIMEOUT = 10
 RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 TITLE_SIMILARITY_THRESHOLD = 0.55
@@ -329,6 +329,20 @@ def _format_ris(record: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _extract_update_date(upd: dict[str, Any]) -> str | None:
+    """Format Crossref updated.date-parts as YYYY-MM-DD (or YYYY-MM / YYYY)."""
+    parts = (upd.get("updated") or {}).get("date-parts") or []
+    if parts and isinstance(parts[0], list) and parts[0]:
+        nums = [int(x) for x in parts[0][:3] if isinstance(x, int)]
+        if len(nums) == 3:
+            return f"{nums[0]:04d}-{nums[1]:02d}-{nums[2]:02d}"
+        if len(nums) == 2:
+            return f"{nums[0]:04d}-{nums[1]:02d}"
+        if len(nums) == 1:
+            return f"{nums[0]:04d}"
+    return None
+
+
 def _lookup_crossref_doi(doi: str) -> dict[str, Any] | None:
     encoded = urllib.parse.quote(doi, safe="")
     data = _http_get_json(f"https://api.crossref.org/works/{encoded}")
@@ -355,17 +369,86 @@ def _lookup_crossref_doi(doi: str) -> dict[str, Any] | None:
                 continue
     containers = msg.get("container-title") or []
     journal = html.unescape(containers[0]).strip() if containers else msg.get("publisher", "")
+
     is_retracted = False
-    retraction_details = []
-    for upd in msg.get("update-to", []):
-        utype = (upd.get("type") or "").lower()
-        if "retract" in utype or "withdrawal" in utype:
-            is_retracted = True
-            retraction_details.append(upd.get("label") or utype)
+    has_expression_of_concern = False
+    retraction_details: list[str] = []
+    correction_notices: list[dict[str, Any]] = []
+    update_notices: list[dict[str, Any]] = []
+    seen_notices: set[tuple[str, str, str]] = set()
+
+    for direction in ("updated-by", "update-to"):
+        for upd in msg.get(direction) or []:
+            if not isinstance(upd, dict):
+                continue
+            utype = (upd.get("type") or "").strip().lower()
+            label = (upd.get("label") or utype or "Update").strip()
+            label_l = label.lower()
+            upd_doi = (upd.get("DOI") or "").strip() or None
+            upd_date = _extract_update_date(upd)
+            dedup_key = (direction, utype or label_l, upd_doi or "")
+            if dedup_key in seen_notices:
+                continue
+            seen_notices.add(dedup_key)
+
+            meta_bits = [b for b in (upd_doi, upd_date) if b]
+            detail_str = f"{label} ({', '.join(meta_bits)})" if meta_bits else label
+
+            if "retract" in utype or "withdraw" in utype or "retract" in label_l:
+                is_retracted = True
+                retraction_details.append(detail_str)
+                update_notices.append(
+                    {
+                        "type": "retraction",
+                        "label": label,
+                        "doi": upd_doi,
+                        "date": upd_date,
+                        "direction": direction,
+                    }
+                )
+            elif "concern" in utype or "concern" in label_l:
+                has_expression_of_concern = True
+                update_notices.append(
+                    {
+                        "type": "expression_of_concern",
+                        "label": label,
+                        "doi": upd_doi,
+                        "date": upd_date,
+                        "direction": direction,
+                    }
+                )
+            elif any(tok in utype or tok in label_l for tok in ("correct", "errat", "corrigend", "addend", "clarif")):
+                notice = {
+                    "type": "correction",
+                    "label": label,
+                    "doi": upd_doi,
+                    "date": upd_date,
+                    "direction": direction,
+                }
+                correction_notices.append(notice)
+                update_notices.append(notice)
+
+    relations = msg.get("relation") or {}
     for rel_key in ("is-retracted-by", "retracts"):
-        if msg.get("relation", {}).get(rel_key):
+        if relations.get(rel_key):
             is_retracted = True
             retraction_details.append(rel_key)
+    for rel_key in ("has-correction", "is-corrected-by"):
+        for rel_item in relations.get(rel_key) or []:
+            rel_id = (rel_item.get("id") or "").strip() if isinstance(rel_item, dict) else None
+            dedup_key = ("relation", rel_key, rel_id or "")
+            if dedup_key not in seen_notices:
+                seen_notices.add(dedup_key)
+                notice = {
+                    "type": "correction",
+                    "label": "Correction",
+                    "doi": rel_id,
+                    "date": None,
+                    "direction": rel_key,
+                }
+                correction_notices.append(notice)
+                update_notices.append(notice)
+
     if title.lower().startswith("retracted:") or "retracted article" in title.lower():
         is_retracted = True
     return {
@@ -379,6 +462,10 @@ def _lookup_crossref_doi(doi: str) -> dict[str, Any] | None:
         "citation_count": msg.get("is-referenced-by-count", 0),
         "is_retracted": is_retracted,
         "retraction_notices": retraction_details,
+        "has_correction": bool(correction_notices),
+        "has_expression_of_concern": has_expression_of_concern,
+        "correction_notices": correction_notices,
+        "update_notices": update_notices,
     }
 
 
@@ -400,6 +487,23 @@ def _lookup_datacite_doi(doi: str) -> dict[str, Any] | None:
         year_val = int(raw_year) if raw_year else None
     except (TypeError, ValueError):
         year_val = None
+    correction_notices: list[dict[str, Any]] = []
+    update_notices: list[dict[str, Any]] = []
+    for rel in attrs.get("relatedIdentifiers") or []:
+        if not isinstance(rel, dict):
+            continue
+        rtype = (rel.get("relationType") or "").strip()
+        rid = (rel.get("relatedIdentifier") or "").strip() or None
+        if rtype in {"IsObsoletedBy", "IsPreviousVersionOf"} and rid:
+            notice = {
+                "type": "correction",
+                "label": rtype,
+                "doi": rid,
+                "date": None,
+                "direction": "datacite-relation",
+            }
+            correction_notices.append(notice)
+            update_notices.append(notice)
     return {
         "registry": "DataCite",
         "doi": attrs.get("doi", doi),
@@ -411,6 +515,10 @@ def _lookup_datacite_doi(doi: str) -> dict[str, Any] | None:
         "citation_count": attrs.get("citationCount", 0),
         "is_retracted": False,
         "retraction_notices": [],
+        "has_correction": bool(correction_notices),
+        "has_expression_of_concern": False,
+        "correction_notices": correction_notices,
+        "update_notices": update_notices,
     }
 
 
@@ -551,22 +659,44 @@ def check_retraction(doi: str) -> dict[str, Any]:
             "message": f"DOI {clean} was not found in Crossref or OpenAlex.",
         }
     title = (cr and cr.get("title")) or (oa and oa.get("title")) or "Unknown"
-    notices = (cr and cr.get("retraction_notices")) or []
+    notices = list((cr and cr.get("retraction_notices")) or [])
     if oa_retracted and "OpenAlex is_retracted=True" not in notices:
         notices.append("OpenAlex is_retracted=True")
+    correction_notices = list((cr and cr.get("correction_notices")) or [])
+    update_notices = list((cr and cr.get("update_notices")) or [])
+    has_correction = bool(correction_notices)
+    has_eoc = bool(cr and cr.get("has_expression_of_concern"))
+
+    if is_retracted:
+        status = "RETRACTED"
+        message = f"ALERT: '{title}' (DOI: {clean}) is flagged as RETRACTED ({', '.join(notices)})."
+    elif has_eoc:
+        status = "EXPRESSION_OF_CONCERN"
+        message = f"CAUTION: '{title}' (DOI: {clean}) has an Editorial Expression of Concern in Crossref."
+    elif has_correction:
+        status = "ACTIVE_WITH_CORRECTION"
+        corr_summary = ", ".join(
+            f"{c.get('label', 'Correction')} ({c['doi']})" if c.get("doi") else c.get("label", "Correction")
+            for c in correction_notices
+        )
+        message = f"VERIFIED ACTIVE WITH CORRECTION: '{title}' (DOI: {clean}) has no retraction flags, but has published publisher correction notice(s): {corr_summary}."
+    else:
+        status = "ACTIVE"
+        message = f"VERIFIED ACTIVE: '{title}' (DOI: {clean}) has no retraction or correction flags in Crossref or OpenAlex."
+
     return {
         "doi": clean,
         "exists": True,
         "title": title,
         "is_retracted": is_retracted,
+        "has_correction": has_correction,
+        "has_expression_of_concern": has_eoc,
         "network_error": False,
-        "status": "RETRACTED" if is_retracted else "ACTIVE",
+        "status": status,
         "notices": notices,
-        "message": (
-            f"ALERT: '{title}' (DOI: {clean}) is flagged as RETRACTED ({', '.join(notices)})."
-            if is_retracted
-            else f"VERIFIED ACTIVE: '{title}' (DOI: {clean}) has no retraction flags in Crossref or OpenAlex."
-        ),
+        "correction_notices": correction_notices,
+        "update_notices": update_notices,
+        "message": message,
     }
 
 
@@ -819,6 +949,42 @@ def verify_citation(
     checks["compared_fields"] = compared_fields
     checks["metadata_compared"] = bool(compared_fields)
 
+    warnings: list[str] = []
+    correction_notices = list(record.get("correction_notices") or [])
+    update_notices = list(record.get("update_notices") or [])
+    has_correction = bool(record.get("has_correction") or correction_notices)
+    has_eoc = bool(record.get("has_expression_of_concern"))
+
+    if has_eoc and not record.get("is_retracted"):
+        eoc_items = [u for u in update_notices if u.get("type") == "expression_of_concern"]
+        eoc_desc = ", ".join(
+            f"{u.get('label', 'Expression of Concern')}" + (f" ({u['doi']})" if u.get("doi") else "")
+            for u in eoc_items
+        ) or "Expression of Concern"
+        warnings.append(f"EXPRESSION OF CONCERN: Crossref lists an editorial notice ({eoc_desc}) for this work.")
+
+    if has_correction:
+        for corr in correction_notices:
+            label = corr.get("label") or "Correction"
+            c_doi = corr.get("doi")
+            c_date = corr.get("date")
+            direction = corr.get("direction")
+            meta = ", ".join(b for b in (f"DOI: {c_doi}" if c_doi else None, c_date) if b)
+            if direction == "update-to":
+                warnings.append(
+                    f"CORRECTION NOTICE RECORD: This DOI is itself a published {label}"
+                    + (f" updating {meta}." if meta else ".")
+                )
+            else:
+                warnings.append(
+                    f"CORRECTION NOTICE: Publisher issued a {label}"
+                    + (f" ({meta})" if meta else "")
+                    + " for this work."
+                )
+
+    checks["has_correction"] = has_correction
+    checks["has_expression_of_concern"] = has_eoc
+
     if record.get("is_retracted"):
         issues.append(f"RETRACTED PAPER ALERT: This work has been flagged as RETRACTED ({', '.join(record.get('retraction_notices', []))}).")
 
@@ -840,6 +1006,11 @@ def verify_citation(
         "record": record,
         "checks": checks,
         "issues": issues,
+        "warnings": warnings,
+        "has_correction": has_correction,
+        "has_expression_of_concern": has_eoc,
+        "correction_notices": correction_notices,
+        "update_notices": update_notices,
         "bibtex": _format_bibtex(record),
         "ris": _format_ris(record),
         "apa": _format_apa(record),

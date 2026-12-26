@@ -1,6 +1,6 @@
 """CiteGuard MCP — Anti-Hallucination Citation Verification & Literature MCP Server."""
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 from .verifier import (
     verify_citation,

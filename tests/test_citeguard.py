@@ -743,4 +743,108 @@ def test_v021_crlf_ris_nbib_enw_and_cli_glob_expansion(tmp_path):
     assert rc_missing == 1
 
 
+def test_v022_crossref_updated_by_correction_retraction_eoc_and_datacite():
+    from citeguard_mcp.verifier import _lookup_crossref_doi, _lookup_datacite_doi, check_retraction
+
+    # 1. Crossref updated-by Correction notice on original paper (remains VERIFIED + surfaces warning)
+    cr_with_corr = {
+        "message": {
+            "DOI": "10.1037/0022-3514.82.6.878",
+            "title": ["A model of (often mixed) stereotype content"],
+            "author": [{"family": "Fiske", "given": "Susan T."}],
+            "issued": {"date-parts": [[2002]]},
+            "container-title": ["Journal of Personality and Social Psychology"],
+            "updated-by": [
+                {
+                    "DOI": "10.1037/pspa0000163",
+                    "type": "correction",
+                    "label": "Correction",
+                    "updated": {"date-parts": [[2019, 4, 25]]},
+                }
+            ],
+        }
+    }
+    with patch("citeguard_mcp.verifier._http_get_json", side_effect=[cr_with_corr, None]):
+        res = verify_citation("10.1037/0022-3514.82.6.878")
+    assert res["verified"] is True
+    assert res["verdict"] == "VERIFIED"
+    assert res["has_correction"] is True
+    assert res["correction_notices"][0]["doi"] == "10.1037/pspa0000163"
+    assert res["correction_notices"][0]["date"] == "2019-04-25"
+    assert any("10.1037/pspa0000163" in w and "CORRECTION NOTICE" in w for w in res["warnings"])
+
+    with patch("citeguard_mcp.verifier._http_get_json", side_effect=[cr_with_corr, None]):
+        ret = check_retraction("10.1037/0022-3514.82.6.878")
+    assert ret["is_retracted"] is False
+    assert ret["has_correction"] is True
+    assert ret["status"] == "ACTIVE_WITH_CORRECTION"
+
+    # 2. Crossref updated-by Retraction notice on original paper (must flag RETRACTED even if OpenAlex misses it)
+    cr_with_ret = {
+        "message": {
+            "DOI": "10.1000/retracted.paper",
+            "title": ["Original Study"],
+            "author": [{"family": "Doe", "given": "Jane"}],
+            "issued": {"date-parts": [[2025]]},
+            "updated-by": [
+                {
+                    "DOI": "10.1000/retraction.notice",
+                    "type": "retraction",
+                    "label": "Retraction",
+                    "updated": {"date-parts": [[2026, 1, 15]]},
+                }
+            ],
+        }
+    }
+    with patch("citeguard_mcp.verifier._http_get_json", side_effect=[cr_with_ret, None]):
+        res_ret = verify_citation("10.1000/retracted.paper")
+    assert res_ret["verified"] is False
+    assert res_ret["verdict"] == "RETRACTED"
+    assert any("10.1000/retraction.notice" in i for i in res_ret["issues"])
+
+    # 3. Crossref updated-by Expression of Concern
+    cr_with_eoc = {
+        "message": {
+            "DOI": "10.1000/eoc.paper",
+            "title": ["Questioned Study"],
+            "author": [{"family": "Smith", "given": "Alex"}],
+            "issued": {"date-parts": [[2024]]},
+            "updated-by": [
+                {
+                    "DOI": "10.1000/eoc.notice",
+                    "type": "expression_of_concern",
+                    "label": "Expression of Concern",
+                }
+            ],
+        }
+    }
+    with patch("citeguard_mcp.verifier._http_get_json", side_effect=[cr_with_eoc, None]):
+        ret_eoc = check_retraction("10.1000/eoc.paper")
+    assert ret_eoc["is_retracted"] is False
+    assert ret_eoc["has_expression_of_concern"] is True
+    assert ret_eoc["status"] == "EXPRESSION_OF_CONCERN"
+
+    # 4. DataCite IsObsoletedBy relation
+    dc_obs = {
+        "data": {
+            "attributes": {
+                "doi": "10.5281/zenodo.111111",
+                "titles": [{"title": "Dataset v1"}],
+                "creators": [{"name": "Author, A."}],
+                "publicationYear": 2024,
+                "publisher": "Zenodo",
+                "relatedIdentifiers": [
+                    {"relationType": "IsObsoletedBy", "relatedIdentifier": "10.5281/zenodo.222222"}
+                ],
+            }
+        }
+    }
+    with patch("citeguard_mcp.verifier._http_get_json", return_value=dc_obs):
+        rec_dc = _lookup_datacite_doi("10.5281/zenodo.111111")
+    assert rec_dc is not None
+    assert rec_dc["has_correction"] is True
+    assert rec_dc["correction_notices"][0]["doi"] == "10.5281/zenodo.222222"
+
+
+
 
